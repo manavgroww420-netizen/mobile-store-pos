@@ -35,43 +35,56 @@ if (!function_exists('config')) {
     }
 }
 
+if (!function_exists('setting')) {
+    /**
+     * Retrieve a dynamic store setting with fallback.
+     */
+    function setting(string $key, mixed $default = null): mixed
+    {
+        if (class_exists(\AMH\Settings::class)) {
+            return \AMH\Settings::get($key, $default);
+        }
+        return $default;
+    }
+}
+
 if (!function_exists('shop_name')) {
     /**
-     * Get the active shop name from configuration.
+     * Get the active shop name from dynamic settings or configuration.
      */
     function shop_name(): string
     {
-        return (string)config('app.name', 'Mobile Hub POS');
+        return (string)setting('shop_name', config('app.name', 'Mobile Hub POS'));
     }
 }
 
 if (!function_exists('shop_tagline')) {
     /**
-     * Get the active shop tagline from configuration.
+     * Get the active shop tagline from dynamic settings or configuration.
      */
     function shop_tagline(): string
     {
-        return (string)config('app.tagline', 'A Complete Mobile & Electronics Store');
+        return (string)setting('shop_tagline', config('app.tagline', 'A Complete Mobile & Electronics Store'));
     }
 }
 
 if (!function_exists('shop_address')) {
     /**
-     * Get the active shop address from configuration.
+     * Get the active shop address from dynamic settings or configuration.
      */
     function shop_address(): string
     {
-        return (string)config('app.address', 'Commercial Market, Main Road');
+        return (string)setting('shop_address', config('app.address', 'Commercial Market, Main Road'));
     }
 }
 
 if (!function_exists('shop_phone')) {
     /**
-     * Get the active shop phone from configuration.
+     * Get the active shop phone from dynamic settings or configuration.
      */
     function shop_phone(): string
     {
-        return (string)config('app.phone', '9800000000');
+        return (string)setting('shop_phone', config('app.phone', '9800000000'));
     }
 }
 

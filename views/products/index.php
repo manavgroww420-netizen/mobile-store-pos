@@ -69,8 +69,9 @@
                 (<?= number_format($totalRecords) ?> total products matching criteria)
             </span>
         </div>
-        <div>
+        <div style="display: flex; gap: 8px;">
             <?php if ($canManage): ?>
+                <a href="/products/bulk-create" class="btn btn-outline btn-sm">&#128203; Bulk Add Multiple</a>
                 <a href="/products/create" class="btn btn-primary btn-sm">&#10133; Add New Product</a>
             <?php endif; ?>
         </div>
@@ -114,6 +115,12 @@
                                     <a href="/products/<?= (int)$p['id'] ?>" style="font-weight: 600; color: var(--primary); font-size: 0.92rem; text-decoration: none;">
                                         <?= e($p['brand']) ?> <?= e($p['model_name']) ?>
                                     </a>
+                                    <?php if (!empty($p['variant_name'])): ?>
+                                        <span class="badge" style="background: #eef2ff; color: #4338ca; font-size: 0.72rem; margin-left: 4px;"><?= e($p['variant_name']) ?></span>
+                                    <?php endif; ?>
+                                    <?php if (!empty($p['barcode'])): ?>
+                                        <div style="font-size: 0.72rem; color: var(--text-muted); font-family: monospace;">Barcode: <?= e($p['barcode']) ?></div>
+                                    <?php endif; ?>
                                 </td>
                                 <td>
                                     <span style="font-size: 0.85rem; color: var(--text-muted);"><?= e($p['category_name']) ?></span>

@@ -73,9 +73,20 @@
                 </div>
             </div>
 
+            <div class="grid grid-cols-2">
+                <div class="form-group">
+                    <label class="form-label" for="variant_name">Variation Label</label>
+                    <input type="text" id="variant_name" name="variant_name" class="form-control" placeholder="e.g. 8GB / 128GB / Black" value="<?= e($product['variant_name'] ?? '') ?>" maxlength="150">
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="barcode">Barcode / QR Code</label>
+                    <input type="text" id="barcode" name="barcode" class="form-control" placeholder="Scan or enter barcode" value="<?= e($product['barcode'] ?? '') ?>" maxlength="100">
+                </div>
+            </div>
+
             <div class="grid grid-cols-3">
                 <div class="form-group">
-                    <label class="form-label" for="sku">SKU / Item Barcode</label>
+                    <label class="form-label" for="sku">SKU Code</label>
                     <input 
                         type="text" 
                         id="sku" 

@@ -15,10 +15,12 @@ class Auth
     private const SESSION_KEY_USERNAME  = 'amh_auth_username';
     private const SESSION_KEY_FULL_NAME = 'amh_auth_full_name';
     private const SESSION_KEY_ROLE      = 'amh_auth_role';
-    private const SESSION_KEY_LOGGED_IN = 'amh_auth_logged_in';
-    private const SESSION_KEY_LOGIN_AT  = 'amh_auth_login_time';
+    private const SESSION_KEY_LOGGED_IN   = 'amh_auth_logged_in';
+    private const SESSION_KEY_LOGIN_AT    = 'amh_auth_login_time';
+    private const SESSION_KEY_LAST_ACTIVE = 'amh_auth_last_activity';
 
     private static ?array $cachedUser = null;
+    private static bool $timedOut = false;
 
     /**
      * Start and configure the secure PHP session.
@@ -112,8 +114,10 @@ class Auth
         $_SESSION[self::SESSION_KEY_USER_ID]   = (int)$user['id'];
         $_SESSION[self::SESSION_KEY_USERNAME]  = (string)$user['username'];
         $_SESSION[self::SESSION_KEY_FULL_NAME] = (string)$user['full_name'];
-        $_SESSION[self::SESSION_KEY_ROLE]      = (string)$user['role'];
-        $_SESSION[self::SESSION_KEY_LOGIN_AT]  = time();
+        $_SESSION[self::SESSION_KEY_ROLE]        = (string)$user['role'];
+        $_SESSION[self::SESSION_KEY_LOGIN_AT]    = time();
+        $_SESSION[self::SESSION_KEY_LAST_ACTIVE] = time();
+        self::$timedOut = false;
 
         // Refresh CSRF token for the authenticated session
         $_SESSION['_csrf_token'] = bin2hex(random_bytes(32));
@@ -164,12 +168,58 @@ class Auth
     }
 
     /**
-     * Check if a user is currently authenticated and active.
+     * Get the configured idle timeout in seconds for the current user's role.
+     */
+    public static function getIdleTimeoutSeconds(): int
+    {
+        $role = $_SESSION[self::SESSION_KEY_ROLE] ?? null;
+        if (!$role) {
+            return 0;
+        }
+        $key = ($role === 'OWNER') ? 'owner_idle_timeout_minutes' : 'staff_idle_timeout_minutes';
+        $defaultMins = ($role === 'OWNER') ? 15 : 0;
+        $mins = class_exists(Settings::class)
+            ? (int)Settings::get($key, $defaultMins)
+            : $defaultMins;
+        return max(0, $mins * 60);
+    }
+
+    /**
+     * Check if the last session check triggered an inactivity auto-timeout.
+     */
+    public static function didTimeout(): bool
+    {
+        return self::$timedOut;
+    }
+
+    /**
+     * Check if a user is currently authenticated and active (enforcing idle timeout).
      */
     public static function check(): bool
     {
         self::startSession();
-        return !empty($_SESSION[self::SESSION_KEY_LOGGED_IN]) && !empty($_SESSION[self::SESSION_KEY_USER_ID]);
+        if (empty($_SESSION[self::SESSION_KEY_LOGGED_IN]) || empty($_SESSION[self::SESSION_KEY_USER_ID])) {
+            return false;
+        }
+
+        $timeoutSeconds = self::getIdleTimeoutSeconds();
+        if ($timeoutSeconds > 0 && isset($_SESSION[self::SESSION_KEY_LAST_ACTIVE])) {
+            $elapsed = time() - (int)$_SESSION[self::SESSION_KEY_LAST_ACTIVE];
+            if ($elapsed > $timeoutSeconds) {
+                $uid = (int)$_SESSION[self::SESSION_KEY_USER_ID];
+                if (class_exists(AuditLogger::class)) {
+                    try {
+                        AuditLogger::log('SESSION_IDLE_TIMEOUT', 'users', $uid, null, ['elapsed_seconds' => $elapsed], 'Auto-logged out due to inactivity');
+                    } catch (\Throwable) {}
+                }
+                self::logout();
+                self::$timedOut = true;
+                return false;
+            }
+        }
+
+        $_SESSION[self::SESSION_KEY_LAST_ACTIVE] = time();
+        return true;
     }
 
     /**
@@ -292,7 +342,8 @@ class Auth
             if ($uri !== '/login' && $uri !== '/logout') {
                 self::setIntendedUrl($uri);
             }
-            Security::safeRedirect($redirectUrl);
+            $target = self::$timedOut ? ($redirectUrl . '?timeout=1') : $redirectUrl;
+            Security::safeRedirect($target);
         }
     }
 

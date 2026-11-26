@@ -9,15 +9,36 @@ use AMH\Database;
 use AMH\Security;
 use AMH\View;
 use AMH\AuditLogger;
+use AMH\Settings;
 
 /**
  * Master Product Catalog Controller
  *
- * Manages serialized mobile models and accessory catalog records.
- * Supports counter search, category filtering, stock initialization, and detail ledger inspection.
+ * Manages serialized mobile models and accessory catalog records,
+ * product variations, barcodes, and bulk catalog creation.
  */
 class ProductController
 {
+    private static function hasVariantCols(): bool
+    {
+        static $has = null;
+        if ($has === null) {
+            try {
+                $cols = Database::fetchAll("DESCRIBE products");
+                $fields = array_column($cols, 'Field');
+                $has = in_array('variant_name', $fields, true) && in_array('barcode', $fields, true);
+            } catch (\Throwable) {
+                try {
+                    $cols = Database::fetchAll("PRAGMA table_info(products)");
+                    $fields = array_column($cols, 'name');
+                    $has = in_array('variant_name', $fields, true) && in_array('barcode', $fields, true);
+                } catch (\Throwable) {
+                    $has = false;
+                }
+            }
+        }
+        return $has;
+    }
     /**
      * Display searchable, filterable, and paginated product catalog.
      */
@@ -38,11 +59,22 @@ class ProductController
         $where = [];
         $params = [];
 
+        $hasVariants = self::hasVariantCols();
+
         if ($search !== '') {
-            $where[] = "(p.brand LIKE :q1 OR p.model_name LIKE :q2 OR p.sku LIKE :q3)";
-            $params[':q1'] = '%' . $search . '%';
-            $params[':q2'] = '%' . $search . '%';
-            $params[':q3'] = '%' . $search . '%';
+            if ($hasVariants) {
+                $where[] = "(p.brand LIKE :q1 OR p.model_name LIKE :q2 OR p.sku LIKE :q3 OR p.barcode LIKE :q4 OR p.variant_name LIKE :q5)";
+                $params[':q1'] = '%' . $search . '%';
+                $params[':q2'] = '%' . $search . '%';
+                $params[':q3'] = '%' . $search . '%';
+                $params[':q4'] = '%' . $search . '%';
+                $params[':q5'] = '%' . $search . '%';
+            } else {
+                $where[] = "(p.brand LIKE :q1 OR p.model_name LIKE :q2 OR p.sku LIKE :q3)";
+                $params[':q1'] = '%' . $search . '%';
+                $params[':q2'] = '%' . $search . '%';
+                $params[':q3'] = '%' . $search . '%';
+            }
         }
 
         if ($categoryId !== null && $categoryId > 0) {
@@ -82,9 +114,11 @@ class ProductController
         $totalRecords = (int)Database::fetchColumn($countSql, $params);
         $totalPages = max(1, (int)ceil($totalRecords / $limit));
 
+        $variantColsSql = $hasVariants ? "p.parent_product_id, p.variant_name, p.variant_attributes, p.barcode," : "";
+
         // Fetch paginated products with category and stock info
         $dataSql = "
-            SELECT p.id, p.category_id, p.brand, p.model_name, p.item_type, p.sku,
+            SELECT p.id, p.category_id, p.brand, p.model_name, {$variantColsSql} p.item_type, p.sku,
                    p.min_stock_alert, p.default_sale_price, p.is_active, p.created_at,
                    c.name AS category_name,
                    COALESCE(s.quantity, 0) AS stock_quantity,
@@ -128,16 +162,20 @@ class ProductController
         Authorization::requirePermission('manage_inventory');
 
         $categories = Database::fetchAll("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name ASC");
+        $variationAttrs = class_exists(Settings::class)
+            ? Settings::getList('catalog_variation_attributes', ['RAM', 'Storage', 'Color', 'Wattage'])
+            : ['RAM', 'Storage', 'Color', 'Wattage'];
 
         View::render('products/create', [
-            'pageTitle'   => 'Add New Product',
-            'categories'  => $categories,
-            'formData'    => [
+            'pageTitle'      => 'Add New Product',
+            'categories'     => $categories,
+            'variationAttrs' => $variationAttrs,
+            'formData'       => [
                 'min_stock_alert' => 2,
                 'item_type'       => 'ACCESSORY',
                 'is_active'       => 1,
             ],
-            'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
+            'canViewCost'    => Authorization::hasPermission('view_purchase_costs'),
         ], 'main');
     }
 
@@ -160,6 +198,9 @@ class ProductController
         $modelName       = trim($_POST['model_name'] ?? '');
         $itemType        = strtoupper(trim($_POST['item_type'] ?? 'ACCESSORY'));
         $sku             = trim($_POST['sku'] ?? '');
+        $barcode         = trim($_POST['barcode'] ?? '');
+        $variantName     = trim($_POST['variant_name'] ?? '');
+        $rawAttrValues   = $_POST['variant_attrs'] ?? [];
         $minStockAlert   = max(0, (int)($_POST['min_stock_alert'] ?? 2));
         $defaultSalePrice= isset($_POST['default_sale_price']) && $_POST['default_sale_price'] !== '' ? (float)$_POST['default_sale_price'] : null;
         $isActive        = isset($_POST['is_active']) ? 1 : 0;
@@ -230,32 +271,79 @@ class ProductController
         }
 
         $operatorId = Auth::id() ?? 1;
+        $hasVariants = self::hasVariantCols();
+        $cleanBarcode = $barcode !== '' ? substr($barcode, 0, 100) : null;
+
+        $attrMap = [];
+        if (is_array($rawAttrValues)) {
+            foreach ($rawAttrValues as $ak => $av) {
+                $avClean = trim((string)$av);
+                if ($avClean !== '') {
+                    $attrMap[trim((string)$ak)] = $avClean;
+                }
+            }
+        }
+        if ($variantName === '' && !empty($attrMap)) {
+            $variantName = implode(' / ', array_values($attrMap));
+        }
+        $variantAttrsJson = !empty($attrMap) ? json_encode($attrMap, JSON_UNESCAPED_UNICODE) : null;
+        $cleanVariantName = $variantName !== '' ? substr($variantName, 0, 150) : null;
+
+        // Check if multiple variation rows were submitted alongside the base product
+        $extraVariants = $_POST['variants'] ?? [];
 
         $newProductId = Database::transaction(function() use (
             $categoryId, $brand, $modelName, $itemType, $cleanSku,
             $minStockAlert, $defaultSalePrice, $isActive, $openingStockQty,
-            $openingUnitCost, $operatorId
+            $openingUnitCost, $operatorId, $hasVariants, $cleanBarcode,
+            $cleanVariantName, $variantAttrsJson, $extraVariants
         ) {
-            Database::execute("
-                INSERT INTO products (
-                    category_id, brand, model_name, item_type, sku,
-                    min_stock_alert, default_sale_price, is_active,
-                    created_at, updated_at
-                ) VALUES (
-                    :cid, :brand, :model, :itype, :sku,
-                    :alert, :price, :act,
-                    NOW(), NOW()
-                )
-            ", [
-                ':cid'   => $categoryId,
-                ':brand' => $brand,
-                ':model' => $modelName,
-                ':itype' => $itemType,
-                ':sku'   => $cleanSku,
-                ':alert' => $minStockAlert,
-                ':price' => $defaultSalePrice,
-                ':act'   => $isActive,
-            ]);
+            if ($hasVariants) {
+                Database::execute("
+                    INSERT INTO products (
+                        category_id, brand, model_name, variant_name, variant_attributes,
+                        item_type, sku, barcode, min_stock_alert, default_sale_price, is_active,
+                        created_at, updated_at
+                    ) VALUES (
+                        :cid, :brand, :model, :vname, :vattrs,
+                        :itype, :sku, :barcode, :alert, :price, :act,
+                        NOW(), NOW()
+                    )
+                ", [
+                    ':cid'     => $categoryId,
+                    ':brand'   => $brand,
+                    ':model'   => $modelName,
+                    ':vname'   => $cleanVariantName,
+                    ':vattrs'  => $variantAttrsJson,
+                    ':itype'   => $itemType,
+                    ':sku'     => $cleanSku,
+                    ':barcode' => $cleanBarcode,
+                    ':alert'   => $minStockAlert,
+                    ':price'   => $defaultSalePrice,
+                    ':act'     => $isActive,
+                ]);
+            } else {
+                Database::execute("
+                    INSERT INTO products (
+                        category_id, brand, model_name, item_type, sku,
+                        min_stock_alert, default_sale_price, is_active,
+                        created_at, updated_at
+                    ) VALUES (
+                        :cid, :brand, :model, :itype, :sku,
+                        :alert, :price, :act,
+                        NOW(), NOW()
+                    )
+                ", [
+                    ':cid'   => $categoryId,
+                    ':brand' => $brand,
+                    ':model' => $modelName,
+                    ':itype' => $itemType,
+                    ':sku'   => $cleanSku,
+                    ':alert' => $minStockAlert,
+                    ':price' => $defaultSalePrice,
+                    ':act'   => $isActive,
+                ]);
+            }
 
             $productId = (int)Database::fetchColumn("SELECT LAST_INSERT_ID()");
             if ($productId === 0) {
@@ -295,17 +383,96 @@ class ProductController
                 }
             }
 
+            // Insert any additional variation rows linked via parent_product_id
+            if ($hasVariants && is_array($extraVariants)) {
+                foreach ($extraVariants as $varRow) {
+                    $vName = trim((string)($varRow['variant_name'] ?? ''));
+                    if ($vName === '') {
+                        continue;
+                    }
+                    $vSku = trim((string)($varRow['sku'] ?? ''));
+                    $vCleanSku = $vSku !== '' ? strtoupper(preg_replace('/[^a-zA-Z0-9_\-\.]/', '', $vSku)) : null;
+                    $vBarcode = trim((string)($varRow['barcode'] ?? '')) ?: null;
+                    $vPrice = isset($varRow['default_sale_price']) && $varRow['default_sale_price'] !== ''
+                        ? (float)$varRow['default_sale_price']
+                        : $defaultSalePrice;
+                    $vQty = max(0, (int)($varRow['opening_stock_qty'] ?? 0));
+                    $vCost = max(0.0, (float)($varRow['opening_unit_cost'] ?? $openingUnitCost));
+
+                    Database::execute("
+                        INSERT INTO products (
+                            parent_product_id, category_id, brand, model_name, variant_name,
+                            item_type, sku, barcode, min_stock_alert, default_sale_price, is_active,
+                            created_at, updated_at
+                        ) VALUES (
+                            :parent_id, :cid, :brand, :model, :vname,
+                            :itype, :sku, :barcode, :alert, :price, :act,
+                            NOW(), NOW()
+                        )
+                    ", [
+                        ':parent_id' => $productId,
+                        ':cid'       => $categoryId,
+                        ':brand'     => $brand,
+                        ':model'     => $modelName,
+                        ':vname'     => substr($vName, 0, 150),
+                        ':itype'     => $itemType,
+                        ':sku'       => $vCleanSku,
+                        ':barcode'   => $vBarcode,
+                        ':alert'     => $minStockAlert,
+                        ':price'     => $vPrice,
+                        ':act'       => $isActive,
+                    ]);
+
+                    $varId = (int)Database::fetchColumn("SELECT LAST_INSERT_ID()");
+                    if ($varId === 0) {
+                        $varId = (int)Database::fetchColumn("SELECT MAX(id) FROM products");
+                    }
+
+                    if ($itemType === 'ACCESSORY') {
+                        Database::execute("
+                            INSERT INTO inventory_stock (product_id, quantity, avg_unit_cost, last_restocked_at, updated_at)
+                            VALUES (:pid, :qty, :cost, " . ($vQty > 0 ? "NOW()" : "NULL") . ", NOW())
+                        ", [
+                            ':pid'  => $varId,
+                            ':qty'  => $vQty,
+                            ':cost' => $vCost,
+                        ]);
+
+                        if ($vQty > 0) {
+                            Database::execute("
+                                INSERT INTO stock_movements (
+                                    product_id, movement_type, quantity_change, quantity_before, quantity_after,
+                                    unit_cost, reference_table, reference_id, notes, created_by, created_at
+                                ) VALUES (
+                                    :pid, 'OPENING_STOCK', :qchange, 0, :qafter,
+                                    :cost, 'inventory_stock', :ref_id, 'Opening stock for product variation', :cby, NOW()
+                                )
+                            ", [
+                                ':pid'     => $varId,
+                                ':qchange' => $vQty,
+                                ':qafter'  => $vQty,
+                                ':cost'    => $vCost,
+                                ':ref_id'  => $varId,
+                                ':cby'     => $operatorId,
+                            ]);
+                        }
+                    }
+                }
+            }
+
             AuditLogger::log(
                 'PRODUCT_CREATED',
                 'products',
                 $productId,
                 null,
                 [
-                    'brand'      => $brand,
-                    'model_name' => $modelName,
-                    'sku'        => $cleanSku,
-                    'item_type'  => $itemType,
-                    'stock'      => $openingStockQty,
+                    'brand'        => $brand,
+                    'model_name'   => $modelName,
+                    'variant_name' => $cleanVariantName,
+                    'sku'          => $cleanSku,
+                    'barcode'      => $cleanBarcode,
+                    'item_type'    => $itemType,
+                    'stock'        => $openingStockQty,
                 ],
                 "Created product '{$brand} {$modelName}'",
                 $operatorId
@@ -490,28 +657,55 @@ class ProductController
         }
 
         $operatorId = Auth::id() ?? 1;
+        $hasVariants = self::hasVariantCols();
+        $cleanBarcode = trim((string)($_POST['barcode'] ?? '')) ?: null;
+        $cleanVariantName = trim((string)($_POST['variant_name'] ?? '')) ?: null;
 
         Database::transaction(function() use (
             $id, $categoryId, $brand, $modelName, $itemType, $cleanSku,
-            $minStockAlert, $defaultSalePrice, $isActive, $product, $operatorId
+            $minStockAlert, $defaultSalePrice, $isActive, $product, $operatorId,
+            $hasVariants, $cleanBarcode, $cleanVariantName
         ) {
-            Database::execute("
-                UPDATE products
-                SET category_id = :cid, brand = :brand, model_name = :model,
-                    item_type = :itype, sku = :sku, min_stock_alert = :alert,
-                    default_sale_price = :price, is_active = :act, updated_at = NOW()
-                WHERE id = :id
-            ", [
-                ':cid'   => $categoryId,
-                ':brand' => $brand,
-                ':model' => $modelName,
-                ':itype' => $itemType,
-                ':sku'   => $cleanSku,
-                ':alert' => $minStockAlert,
-                ':price' => $defaultSalePrice,
-                ':act'   => $isActive,
-                ':id'    => $id,
-            ]);
+            if ($hasVariants) {
+                Database::execute("
+                    UPDATE products
+                    SET category_id = :cid, brand = :brand, model_name = :model,
+                        variant_name = :vname, barcode = :barcode,
+                        item_type = :itype, sku = :sku, min_stock_alert = :alert,
+                        default_sale_price = :price, is_active = :act, updated_at = NOW()
+                    WHERE id = :id
+                ", [
+                    ':cid'     => $categoryId,
+                    ':brand'   => $brand,
+                    ':model'   => $modelName,
+                    ':vname'   => $cleanVariantName,
+                    ':barcode' => $cleanBarcode,
+                    ':itype'   => $itemType,
+                    ':sku'     => $cleanSku,
+                    ':alert'   => $minStockAlert,
+                    ':price'   => $defaultSalePrice,
+                    ':act'     => $isActive,
+                    ':id'      => $id,
+                ]);
+            } else {
+                Database::execute("
+                    UPDATE products
+                    SET category_id = :cid, brand = :brand, model_name = :model,
+                        item_type = :itype, sku = :sku, min_stock_alert = :alert,
+                        default_sale_price = :price, is_active = :act, updated_at = NOW()
+                    WHERE id = :id
+                ", [
+                    ':cid'   => $categoryId,
+                    ':brand' => $brand,
+                    ':model' => $modelName,
+                    ':itype' => $itemType,
+                    ':sku'   => $cleanSku,
+                    ':alert' => $minStockAlert,
+                    ':price' => $defaultSalePrice,
+                    ':act'   => $isActive,
+                    ':id'    => $id,
+                ]);
+            }
 
             // Ensure inventory_stock row exists if accessory
             if ($itemType === 'ACCESSORY') {
@@ -595,5 +789,154 @@ class ProductController
         $actionText = $newStatus ? 'activated' : 'deactivated';
         View::flash('success', "Product '{$product['brand']} {$product['model_name']}' has been {$actionText}.");
         Security::safeRedirect('/products');
+    }
+
+    /**
+     * Render bulk multi-record catalog creation page.
+     */
+    public function bulkCreate(): void
+    {
+        Authorization::requirePermission('manage_inventory');
+        $categories = Database::fetchAll("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name ASC");
+        View::render('products/bulk_create', [
+            'pageTitle'   => 'Bulk Add Products & Variations',
+            'categories'  => $categories,
+            'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
+        ], 'main');
+    }
+
+    /**
+     * Store multiple products/variations in a single atomic transaction.
+     */
+    public function bulkStore(): void
+    {
+        Authorization::requirePermission('manage_inventory');
+        Security::requireCsrfToken();
+
+        $rows = $_POST['rows'] ?? [];
+        if (!is_array($rows) || empty($rows)) {
+            View::flash('danger', 'Please enter at least one product row.');
+            Security::safeRedirect('/products/bulk-create');
+            return;
+        }
+
+        $hasVariants = self::hasVariantCols();
+        $operatorId = Auth::id() ?? 1;
+        $insertedCount = 0;
+
+        try {
+            Database::transaction(function () use ($rows, $hasVariants, $operatorId, &$insertedCount) {
+                foreach ($rows as $idx => $row) {
+                    $brand = trim((string)($row['brand'] ?? ''));
+                    $model = trim((string)($row['model_name'] ?? ''));
+                    $catId = (int)($row['category_id'] ?? 0);
+                    if ($brand === '' && $model === '') {
+                        continue;
+                    }
+                    if ($brand === '' || $model === '' || $catId <= 0) {
+                        throw new \RuntimeException('Row #' . ($idx + 1) . ': Category, Brand, and Model Name are required.');
+                    }
+
+                    $itemType = strtoupper(trim((string)($row['item_type'] ?? 'ACCESSORY')));
+                    if (!in_array($itemType, ['SERIALIZED_PHONE', 'ACCESSORY'], true)) {
+                        $itemType = 'ACCESSORY';
+                    }
+
+                    $variantName = trim((string)($row['variant_name'] ?? '')) ?: null;
+                    $skuRaw = trim((string)($row['sku'] ?? ''));
+                    $cleanSku = $skuRaw !== '' ? strtoupper(preg_replace('/[^a-zA-Z0-9_\-\.]/', '', $skuRaw)) : null;
+                    $barcode = trim((string)($row['barcode'] ?? '')) ?: null;
+                    $price = isset($row['default_sale_price']) && $row['default_sale_price'] !== '' ? max(0.0, (float)$row['default_sale_price']) : null;
+                    $alert = max(0, (int)($row['min_stock_alert'] ?? 2));
+                    $qty = max(0, (int)($row['opening_stock_qty'] ?? 0));
+                    $cost = max(0.0, (float)($row['opening_unit_cost'] ?? 0.00));
+
+                    if ($hasVariants) {
+                        Database::execute("
+                            INSERT INTO products (
+                                category_id, brand, model_name, variant_name, item_type,
+                                sku, barcode, min_stock_alert, default_sale_price, is_active, created_at, updated_at
+                            ) VALUES (
+                                :cid, :brand, :model, :vname, :itype,
+                                :sku, :barcode, :alert, :price, 1, NOW(), NOW()
+                            )
+                        ", [
+                            ':cid'     => $catId,
+                            ':brand'   => $brand,
+                            ':model'   => $model,
+                            ':vname'   => $variantName,
+                            ':itype'   => $itemType,
+                            ':sku'     => $cleanSku,
+                            ':barcode' => $barcode,
+                            ':alert'   => $alert,
+                            ':price'   => $price,
+                        ]);
+                    } else {
+                        Database::execute("
+                            INSERT INTO products (
+                                category_id, brand, model_name, item_type,
+                                sku, min_stock_alert, default_sale_price, is_active, created_at, updated_at
+                            ) VALUES (
+                                :cid, :brand, :model, :itype,
+                                :sku, :alert, :price, 1, NOW(), NOW()
+                            )
+                        ", [
+                            ':cid'   => $catId,
+                            ':brand' => $brand,
+                            ':model' => $model,
+                            ':itype' => $itemType,
+                            ':sku'   => $cleanSku,
+                            ':alert' => $alert,
+                            ':price' => $price,
+                        ]);
+                    }
+
+                    $productId = (int)Database::fetchColumn("SELECT LAST_INSERT_ID()");
+                    if ($productId === 0) {
+                        $productId = (int)Database::fetchColumn("SELECT MAX(id) FROM products");
+                    }
+
+                    if ($itemType === 'ACCESSORY') {
+                        Database::execute("
+                            INSERT INTO inventory_stock (product_id, quantity, avg_unit_cost, last_restocked_at, updated_at)
+                            VALUES (:pid, :qty, :cost, " . ($qty > 0 ? "NOW()" : "NULL") . ", NOW())
+                        ", [':pid' => $productId, ':qty' => $qty, ':cost' => $cost]);
+
+                        if ($qty > 0) {
+                            Database::execute("
+                                INSERT INTO stock_movements (
+                                    product_id, movement_type, quantity_change, quantity_before, quantity_after,
+                                    unit_cost, reference_table, reference_id, notes, created_by, created_at
+                                ) VALUES (
+                                    :pid, 'OPENING_STOCK', :qchange, 0, :qafter,
+                                    :cost, 'inventory_stock', :ref_id, 'Bulk catalog opening stock', :cby, NOW()
+                                )
+                            ", [
+                                ':pid'     => $productId,
+                                ':qchange' => $qty,
+                                ':qafter'  => $qty,
+                                ':cost'    => $cost,
+                                ':ref_id'  => $productId,
+                                ':cby'     => $operatorId,
+                            ]);
+                        }
+                    }
+
+                    $insertedCount++;
+                }
+
+                if ($insertedCount === 0) {
+                    throw new \RuntimeException('No valid product rows were submitted.');
+                }
+
+                AuditLogger::log('PRODUCT_BULK_CREATED', 'products', 0, null, ['count' => $insertedCount], "Bulk created {$insertedCount} products", $operatorId);
+            });
+
+            View::flash('success', "Successfully added {$insertedCount} products to the catalog!");
+            Security::safeRedirect('/products');
+        } catch (\Throwable $e) {
+            View::flash('danger', 'Bulk save failed: ' . $e->getMessage());
+            Security::safeRedirect('/products/bulk-create');
+        }
     }
 }

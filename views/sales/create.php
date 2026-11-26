@@ -40,9 +40,34 @@ use AMH\Security;
                     </div>
                 </div>
                 <div class="card-body">
+                    <!-- Party Type: Customer vs Vendor (B2B) -->
+                    <div style="display: flex; gap: 16px; margin-bottom: 14px; padding: 10px 14px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; align-items: center; flex-wrap: wrap;">
+                        <strong style="font-size: 0.85rem;">Sale To:</strong>
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem; font-weight: 600;">
+                            <input type="radio" name="sale_party_type" value="CUSTOMER" <?= empty($preselectedVendorId) ? 'checked' : '' ?> onchange="toggleSalePartyType('CUSTOMER')">
+                            <span>Walk-in / Retail Customer</span>
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem; font-weight: 600;">
+                            <input type="radio" name="sale_party_type" value="VENDOR" <?= !empty($preselectedVendorId) ? 'checked' : '' ?> onchange="toggleSalePartyType('VENDOR')">
+                            <span>Vendor / B2B Dealer</span>
+                        </label>
+                    </div>
+
+                    <div id="vendor-select-row" style="display: <?= !empty($preselectedVendorId) ? 'block' : 'none' ?>; margin-bottom: 14px;">
+                        <label for="vendor_id" class="form-label" style="font-weight: 600;">Select Vendor / Dealer</label>
+                        <select id="vendor_id" name="vendor_id" class="form-control" onchange="onVendorSelected(this)">
+                            <option value="">-- Choose Vendor --</option>
+                            <?php foreach (($vendors ?? []) as $v): ?>
+                                <option value="<?= (int)$v['id'] ?>" data-name="<?= Security::e($v['vendor_name']) ?>" data-phone="<?= Security::e((string)($v['phone'] ?? '')) ?>" <?= ($preselectedVendorId === (int)$v['id']) ? 'selected' : '' ?>>
+                                    <?= Security::e($v['vendor_name']) ?><?= !empty($v['company_name']) ? ' (' . Security::e($v['company_name']) . ')' : '' ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
                     <div class="grid grid-cols-2" style="gap: 16px;">
                         <div class="form-group">
-                            <label for="customer_name" class="form-label" style="font-weight: 600;">Customer Full Name</label>
+                            <label for="customer_name" class="form-label" style="font-weight: 600;">Customer / Party Full Name</label>
                             <input 
                                 type="text" 
                                 id="customer_name" 
@@ -68,6 +93,16 @@ use AMH\Security;
                             </div>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- Barcode / QR / IMEI Quick Scanner Bar -->
+            <div class="card" style="margin-bottom: 16px; border: 2px solid #bfdbfe; background: #eff6ff;">
+                <div class="card-body" style="padding: 12px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                    <span style="font-size: 1.15rem;">&#128247;</span>
+                    <input type="text" id="pos-scanner-input" class="form-control" style="flex: 1; min-width: 220px; background: #fff; font-weight: 600;" placeholder="Scan Barcode, QR Code, SKU, or 15-digit IMEI & press Enter..." <?= (setting('scanner_autofocus', '1') === '1') ? 'autofocus' : '' ?>>
+                    <button type="button" id="btn-pos-camera-scan" class="btn btn-outline btn-sm" style="background: #fff;">&#128247; Camera Scan</button>
+                    <span id="scanner-feedback" style="font-size: 0.8rem; font-weight: 600; color: #1e40af;"></span>
                 </div>
             </div>
 
@@ -706,5 +741,73 @@ document.addEventListener('DOMContentLoaded', function() {
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
     }
+
+    // Barcode / QR / IMEI Scanner Integration
+    const scannerInput = document.getElementById('pos-scanner-input');
+    const scannerFeedback = document.getElementById('scanner-feedback');
+    const btnCamScan = document.getElementById('btn-pos-camera-scan');
+
+    async function handleScannedCode(code) {
+        if (scannerFeedback) scannerFeedback.textContent = 'Looking up ' + code + '...';
+        const data = await AMHScanner.lookupCode(code);
+        if (!data || !data.found) {
+            if (scannerFeedback) {
+                scannerFeedback.style.color = '#dc2626';
+                scannerFeedback.textContent = 'Not found / out of stock: ' + code;
+            }
+            return;
+        }
+        AMHScanner.beepSuccess();
+        if (data.type === 'SERIALIZED_PHONE') {
+            const it = data.item;
+            if (addedPhoneIds.has(parseInt(it.phone_id, 10))) {
+                if (scannerFeedback) { scannerFeedback.style.color = '#b45309'; scannerFeedback.textContent = 'Already in cart: ' + it.imei_1; }
+                return;
+            }
+            selPhone.value = String(it.phone_id);
+            inpPhonePrice.value = it.price;
+            btnAddPhone.click();
+            if (scannerFeedback) { scannerFeedback.style.color = '#059669'; scannerFeedback.textContent = 'Added phone: ' + it.label; }
+        } else if (data.type === 'ACCESSORY') {
+            const it = data.item;
+            if (parseInt(it.stock_qty, 10) <= 0) {
+                if (scannerFeedback) { scannerFeedback.style.color = '#dc2626'; scannerFeedback.textContent = 'Out of stock: ' + it.label; }
+                return;
+            }
+            selAcc.value = String(it.product_id);
+            inpAccQty.value = 1;
+            inpAccPrice.value = it.price;
+            btnAddAcc.click();
+            if (scannerFeedback) { scannerFeedback.style.color = '#059669'; scannerFeedback.textContent = 'Added: ' + it.label; }
+        }
+        if (scannerInput) {
+            scannerInput.value = '';
+            scannerInput.focus();
+        }
+    }
+
+    if (window.AMHScanner && scannerInput) {
+        AMHScanner.bindInput(scannerInput, handleScannedCode);
+    }
+    if (window.AMHScanner && btnCamScan) {
+        btnCamScan.addEventListener('click', function() {
+            AMHScanner.openCameraModal(handleScannedCode);
+        });
+    }
 });
+
+function toggleSalePartyType(type) {
+    const vRow = document.getElementById('vendor-select-row');
+    if (vRow) vRow.style.display = (type === 'VENDOR') ? 'block' : 'none';
+}
+
+function onVendorSelected(sel) {
+    const opt = sel.options[sel.selectedIndex];
+    if (opt && opt.value) {
+        const cName = document.getElementById('customer_name');
+        const cPhone = document.getElementById('customer_phone');
+        if (cName && opt.dataset.name) cName.value = opt.dataset.name;
+        if (cPhone && opt.dataset.phone) cPhone.value = opt.dataset.phone;
+    }
+}
 </script>

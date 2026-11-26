@@ -26,20 +26,23 @@ class View
             throw new \RuntimeException("View file not found: {$view}");
         }
 
-        // Global default data
+        // Global default data (reads dynamic DB settings with config/.env fallback)
         $config = require AMH_CONFIG_PATH . DIRECTORY_SEPARATOR . 'config.php';
         $appConfig = $config['app'] ?? [];
+        $allSettings = class_exists(Settings::class) ? Settings::all() : [];
 
         $data = array_merge([
-            'appConfig'   => $appConfig,
-            'appName'     => $appConfig['name'] ?? 'Mobile Hub POS',
-            'appTagline'  => $appConfig['tagline'] ?? 'A Complete Mobile & Electronics Store',
-            'appAddress'  => $appConfig['address'] ?? 'Commercial Market, Main Road',
-            'appPhone'    => $appConfig['phone'] ?? '9800000000',
-            'appEmail'    => $appConfig['email'] ?? 'contact@mobilestore.local',
-            'currentUser' => Auth::user(),
-            'csrfToken'   => Security::getCsrfToken(),
-            'flashes'     => self::getFlashes(),
+            'appConfig'     => $appConfig,
+            'storeSettings' => $allSettings,
+            'appName'       => $allSettings['shop_name'] ?? ($appConfig['name'] ?? 'Mobile Hub POS'),
+            'appTagline'    => $allSettings['shop_tagline'] ?? ($appConfig['tagline'] ?? 'A Complete Mobile & Electronics Store'),
+            'appAddress'    => $allSettings['shop_address'] ?? ($appConfig['address'] ?? 'Commercial Market, Main Road'),
+            'appPhone'      => $allSettings['shop_phone'] ?? ($appConfig['phone'] ?? '9800000000'),
+            'appEmail'      => $allSettings['shop_email'] ?? ($appConfig['email'] ?? 'contact@mobilestore.local'),
+            'currencySymbol'=> $allSettings['shop_currency_symbol'] ?? ($appConfig['currency_symbol'] ?? '₹'),
+            'currentUser'   => Auth::user(),
+            'csrfToken'     => Security::getCsrfToken(),
+            'flashes'       => self::getFlashes(),
         ], $data);
 
         // Extract variables for view scope

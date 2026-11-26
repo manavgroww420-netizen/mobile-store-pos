@@ -76,9 +76,9 @@
                 </div>
             </div>
 
-            <div class="grid grid-cols-3">
+            <div class="grid grid-cols-2">
                 <div class="form-group">
-                    <label class="form-label" for="sku">SKU / Item Barcode</label>
+                    <label class="form-label" for="sku">SKU Code</label>
                     <input 
                         type="text" 
                         id="sku" 
@@ -88,9 +88,23 @@
                         value="<?= e($formData['sku'] ?? '') ?>"
                         maxlength="50"
                     >
-                    <small style="color: var(--text-muted); font-size: 0.75rem;">Unique barcode/SKU code.</small>
                 </div>
 
+                <div class="form-group">
+                    <label class="form-label" for="barcode">Barcode / QR Code (Scanner Ready)</label>
+                    <input 
+                        type="text" 
+                        id="barcode" 
+                        name="barcode" 
+                        class="form-control" 
+                        placeholder="Scan or type EAN / UPC / QR code" 
+                        value="<?= e($formData['barcode'] ?? '') ?>"
+                        maxlength="100"
+                    >
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2">
                 <div class="form-group">
                     <label class="form-label" for="default_sale_price">Default Sale Price (₹)</label>
                     <input 
@@ -117,6 +131,31 @@
                     >
                     <small style="color: var(--text-muted); font-size: 0.75rem;">Warns when stock falls to or below this level.</small>
                 </div>
+            </div>
+
+            <!-- Product Variation Attributes -->
+            <div style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; padding: 16px; margin: 16px 0;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <div style="font-weight: 600; font-size: 0.88rem; color: var(--text-main);">
+                        &#127991; Product Variation Details (Optional)
+                    </div>
+                    <button type="button" id="btn-add-extra-variant" class="btn btn-outline btn-sm">+ Add Another Variation</button>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="variant_name">Variation Label (e.g. 8GB / 128GB / Black or 20W Type-C)</label>
+                    <input type="text" id="variant_name" name="variant_name" class="form-control" placeholder="Auto-filled from attributes below or type custom label" value="<?= e($formData['variant_name'] ?? '') ?>">
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px;">
+                    <?php foreach (($variationAttrs ?? ['RAM', 'Storage', 'Color', 'Wattage']) as $attr): ?>
+                        <div>
+                            <label class="form-label" style="font-size: 0.75rem;"><?= e($attr) ?></label>
+                            <input type="text" name="variant_attrs[<?= e($attr) ?>]" class="form-control form-control-sm" placeholder="<?= e($attr) ?>">
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+
+                <!-- Extra Variations Container -->
+                <div id="extra-variants-container" style="margin-top: 12px; display: flex; flex-direction: column; gap: 8px;"></div>
             </div>
 
             <!-- Initial Opening Stock (Visible only for non-serialized accessories) -->
@@ -179,4 +218,26 @@ function toggleStockSection(val) {
         sec.style.display = (val === 'SERIALIZED_PHONE') ? 'none' : 'block';
     }
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+    let varIdx = 0;
+    const container = document.getElementById('extra-variants-container');
+    const btn = document.getElementById('btn-add-extra-variant');
+    if (btn && container) {
+        btn.addEventListener('click', function() {
+            const i = varIdx++;
+            const row = document.createElement('div');
+            row.style.cssText = 'display: grid; grid-template-columns: 1.5fr 1fr 1fr 90px 80px 36px; gap: 8px; align-items: center; background: #fff; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px;';
+            row.innerHTML = `
+                <input type="text" name="variants[${i}][variant_name]" class="form-control form-control-sm" placeholder="Variant (e.g. 256GB / Blue)" required>
+                <input type="text" name="variants[${i}][sku]" class="form-control form-control-sm" placeholder="SKU">
+                <input type="text" name="variants[${i}][barcode]" class="form-control form-control-sm" placeholder="Barcode">
+                <input type="number" name="variants[${i}][default_sale_price]" step="0.01" min="0" class="form-control form-control-sm" placeholder="Price">
+                <input type="number" name="variants[${i}][opening_stock_qty]" min="0" value="0" class="form-control form-control-sm" placeholder="Qty">
+                <button type="button" class="btn btn-outline btn-sm" style="color: #dc2626;" onclick="this.parentElement.remove()">&times;</button>
+            `;
+            container.appendChild(row);
+        });
+    }
+});
 </script>

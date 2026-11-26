@@ -548,6 +548,10 @@ class PhoneController
             }
         }
 
+        // Handle optional Aadhaar Front & Back Photo uploads
+        $frontPhotoPath = $this->saveKycPhoto('aadhaar_front_photo', 'front', $errors);
+        $backPhotoPath  = $this->saveKycPhoto('aadhaar_back_photo', 'back', $errors);
+
         // Check IMEI existence & handling for second-hand phone
         $existingDevice = null;
         if (empty($errors)) {
@@ -652,44 +656,95 @@ class PhoneController
                 }
 
                 // 2. Insert new commercial phone episode
-                Database::execute("
-                    INSERT INTO phones (
-                        device_id, product_id, phone_type, ram, storage, color,
-                        device_condition, status, acquisition_source,
-                        seller_name, seller_phone, seller_id_type,
-                        seller_aadhaar_last4, seller_aadhaar_hash, seller_aadhaar_encrypted,
-                        seller_id_number_masked, purchase_date, purchase_cost,
-                        repair_cost, other_cost, total_cost_basis,
-                        expected_sale_price, created_by, created_at, updated_at
-                    ) VALUES (
-                        :dev_id, :prod_id, 'SECOND_HAND', :ram, :storage, :color,
-                        :cond, 'IN_STOCK', 'CUSTOMER_BUYBACK',
-                        :sname, :sphone, :sid_type,
-                        :slast4, :shash, :senc,
-                        :smasked, :pdate, :pcost,
-                        0.00, 0.00, :tcost,
-                        :expected_sale, :cby, NOW(), NOW()
-                    )
-                ", [
-                    ':dev_id'        => $deviceId,
-                    ':prod_id'       => $productId,
-                    ':ram'           => $ram !== '' ? $ram : null,
-                    ':storage'       => $storage !== '' ? $storage : null,
-                    ':color'         => $color !== '' ? $color : null,
-                    ':cond'          => $deviceCondition,
-                    ':sname'         => $sellerName,
-                    ':sphone'        => $sellerPhone,
-                    ':sid_type'      => $sellerIdType,
-                    ':slast4'        => $aadhaarLast4,
-                    ':shash'         => $aadhaarHash,
-                    ':senc'          => $aadhaarEncrypted,
-                    ':smasked'       => $idNumberMasked,
-                    ':pdate'         => $purchaseDate,
-                    ':pcost'         => $purchaseCost,
-                    ':tcost'         => $purchaseCost,
-                    ':expected_sale' => $formattedExpectedSale,
-                    ':cby'           => $operatorId,
-                ]);
+                $hasKycPhotoCols = false;
+                try {
+                    $pCols = Database::fetchAll("DESCRIBE phones");
+                    $hasKycPhotoCols = in_array('seller_aadhaar_front_path', array_column($pCols, 'Field'), true);
+                } catch (\Throwable) {}
+
+                if ($hasKycPhotoCols) {
+                    Database::execute("
+                        INSERT INTO phones (
+                            device_id, product_id, phone_type, ram, storage, color,
+                            device_condition, status, acquisition_source,
+                            seller_name, seller_phone, seller_id_type,
+                            seller_aadhaar_last4, seller_aadhaar_hash, seller_aadhaar_encrypted,
+                            seller_id_number_masked, seller_aadhaar_front_path, seller_aadhaar_back_path,
+                            purchase_date, purchase_cost,
+                            repair_cost, other_cost, total_cost_basis,
+                            expected_sale_price, created_by, created_at, updated_at
+                        ) VALUES (
+                            :dev_id, :prod_id, 'SECOND_HAND', :ram, :storage, :color,
+                            :cond, 'IN_STOCK', 'CUSTOMER_BUYBACK',
+                            :sname, :sphone, :sid_type,
+                            :slast4, :shash, :senc,
+                            :smasked, :fpath, :bpath,
+                            :pdate, :pcost,
+                            0.00, 0.00, :tcost,
+                            :expected_sale, :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':dev_id'        => $deviceId,
+                        ':prod_id'       => $productId,
+                        ':ram'           => $ram !== '' ? $ram : null,
+                        ':storage'       => $storage !== '' ? $storage : null,
+                        ':color'         => $color !== '' ? $color : null,
+                        ':cond'          => $deviceCondition,
+                        ':sname'         => $sellerName,
+                        ':sphone'        => $sellerPhone,
+                        ':sid_type'      => $sellerIdType,
+                        ':slast4'        => $aadhaarLast4,
+                        ':shash'         => $aadhaarHash,
+                        ':senc'          => $aadhaarEncrypted,
+                        ':smasked'       => $idNumberMasked,
+                        ':fpath'         => $frontPhotoPath,
+                        ':bpath'         => $backPhotoPath,
+                        ':pdate'         => $purchaseDate,
+                        ':pcost'         => $purchaseCost,
+                        ':tcost'         => $purchaseCost,
+                        ':expected_sale' => $formattedExpectedSale,
+                        ':cby'           => $operatorId,
+                    ]);
+                } else {
+                    Database::execute("
+                        INSERT INTO phones (
+                            device_id, product_id, phone_type, ram, storage, color,
+                            device_condition, status, acquisition_source,
+                            seller_name, seller_phone, seller_id_type,
+                            seller_aadhaar_last4, seller_aadhaar_hash, seller_aadhaar_encrypted,
+                            seller_id_number_masked, purchase_date, purchase_cost,
+                            repair_cost, other_cost, total_cost_basis,
+                            expected_sale_price, created_by, created_at, updated_at
+                        ) VALUES (
+                            :dev_id, :prod_id, 'SECOND_HAND', :ram, :storage, :color,
+                            :cond, 'IN_STOCK', 'CUSTOMER_BUYBACK',
+                            :sname, :sphone, :sid_type,
+                            :slast4, :shash, :senc,
+                            :smasked, :pdate, :pcost,
+                            0.00, 0.00, :tcost,
+                            :expected_sale, :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':dev_id'        => $deviceId,
+                        ':prod_id'       => $productId,
+                        ':ram'           => $ram !== '' ? $ram : null,
+                        ':storage'       => $storage !== '' ? $storage : null,
+                        ':color'         => $color !== '' ? $color : null,
+                        ':cond'          => $deviceCondition,
+                        ':sname'         => $sellerName,
+                        ':sphone'        => $sellerPhone,
+                        ':sid_type'      => $sellerIdType,
+                        ':slast4'        => $aadhaarLast4,
+                        ':shash'         => $aadhaarHash,
+                        ':senc'          => $aadhaarEncrypted,
+                        ':smasked'       => $idNumberMasked,
+                        ':pdate'         => $purchaseDate,
+                        ':pcost'         => $purchaseCost,
+                        ':tcost'         => $purchaseCost,
+                        ':expected_sale' => $formattedExpectedSale,
+                        ':cby'           => $operatorId,
+                    ]);
+                }
 
                 $newPhoneId = (int)Database::lastInsertId();
                 if ($newPhoneId === 0) {
@@ -1142,6 +1197,96 @@ class PhoneController
             WHERE imei_1 = :i1 OR imei_2 = :i1 
             LIMIT 1
         ", [':i1' => $imei1]);
+    }
+
+    /**
+     * Securely stream Aadhaar front/back KYC photo to authorized staff/owner.
+     */
+    public function viewKycPhoto(array $params): void
+    {
+        Auth::requireLogin();
+        if (!Authorization::hasPermission('manage_phones') && !Auth::isOwner()) {
+            http_response_code(403);
+            die('Access denied.');
+        }
+
+        $id = (int)($params['id'] ?? 0);
+        $side = strtolower(trim((string)($params['side'] ?? '')));
+        if ($id <= 0 || !in_array($side, ['front', 'back'], true)) {
+            http_response_code(404);
+            die('KYC photo not found.');
+        }
+
+        $col = ($side === 'front') ? 'seller_aadhaar_front_path' : 'seller_aadhaar_back_path';
+        $row = Database::fetchOne("SELECT {$col} AS kyc_file FROM phones WHERE id = :id", [':id' => $id]);
+        $filename = $row['kyc_file'] ?? '';
+        if ($filename === '' || str_contains($filename, '/') || str_contains($filename, '\\') || str_contains($filename, '..')) {
+            http_response_code(404);
+            die('KYC photo not available.');
+        }
+
+        $fullPath = AMH_STORAGE_PATH . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'kyc' . DIRECTORY_SEPARATOR . $filename;
+        if (!file_exists($fullPath)) {
+            http_response_code(404);
+            die('KYC file missing on disk.');
+        }
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $mime = $finfo ? finfo_file($finfo, $fullPath) : 'image/jpeg';
+        if ($finfo) finfo_close($finfo);
+
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($fullPath));
+        header('Cache-Control: private, max-age=3600');
+        readfile($fullPath);
+        exit;
+    }
+
+    /**
+     * Validate and store an uploaded KYC image securely outside public/.
+     */
+    private function saveKycPhoto(string $fieldName, string $side, array &$errors): ?string
+    {
+        if (empty($_FILES[$fieldName]) || $_FILES[$fieldName]['error'] === UPLOAD_ERR_NO_FILE) {
+            return null;
+        }
+        $file = $_FILES[$fieldName];
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            $errors[] = "Failed to upload Aadhaar {$side} photo (error code {$file['error']}).";
+            return null;
+        }
+        if ($file['size'] > 5 * 1024 * 1024) {
+            $errors[] = "Aadhaar {$side} photo must be under 5 MB.";
+            return null;
+        }
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $mime = $finfo ? finfo_file($finfo, $file['tmp_name']) : '';
+        if ($finfo) finfo_close($finfo);
+
+        $extMap = [
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+            'image/webp' => 'webp',
+        ];
+        if (!isset($extMap[$mime])) {
+            $errors[] = "Aadhaar {$side} photo must be a valid JPEG, PNG, or WEBP image.";
+            return null;
+        }
+
+        $dir = AMH_STORAGE_PATH . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'kyc';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0750, true);
+        }
+
+        $filename = 'kyc_' . $side . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(8)) . '.' . $extMap[$mime];
+        $dest = $dir . DIRECTORY_SEPARATOR . $filename;
+        if (!move_uploaded_file($file['tmp_name'], $dest)) {
+            $errors[] = "Could not save Aadhaar {$side} photo to secure storage.";
+            return null;
+        }
+
+        return $filename;
     }
 
     /**

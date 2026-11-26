@@ -931,4 +931,178 @@ class PurchaseController
             Security::safeRedirect("/purchases/{$id}/payments/create");
         }
     }
+
+    /**
+     * Render bulk multi-record purchase intake screen.
+     */
+    public function bulkCreate(): void
+    {
+        Auth::requireLogin();
+        Authorization::requirePermission('manage_purchases');
+
+        $vendors = Database::fetchAll("SELECT id, vendor_name, company_name FROM vendors WHERE is_active = 1 ORDER BY vendor_name ASC");
+        $products = Database::fetchAll("
+            SELECT p.id, p.brand, p.model_name, p.sku
+            FROM products p
+            WHERE p.is_active = 1 AND p.item_type = 'ACCESSORY'
+            ORDER BY p.brand ASC, p.model_name ASC
+        ");
+
+        View::render('purchases/bulk_create', [
+            'pageTitle' => 'Bulk Purchase Records Entry',
+            'vendors'   => $vendors,
+            'products'  => $products,
+            'todayDate' => date('Y-m-d'),
+        ], 'main');
+    }
+
+    /**
+     * Store multiple purchase records at once atomically.
+     */
+    public function bulkStore(): void
+    {
+        Auth::requireLogin();
+        Authorization::requirePermission('manage_purchases');
+        Security::requireCsrfToken();
+
+        $rows = $_POST['rows'] ?? [];
+        if (!is_array($rows) || empty($rows)) {
+            View::flash('danger', 'Please enter at least one purchase record.');
+            Security::safeRedirect('/purchases/bulk-create');
+            return;
+        }
+
+        $operatorId = Auth::id() ?? 1;
+        $createdCount = 0;
+
+        try {
+            Database::transaction(function () use ($rows, $operatorId, &$createdCount) {
+                foreach ($rows as $idx => $r) {
+                    $vendorId = (int)($r['vendor_id'] ?? 0);
+                    $productId = (int)($r['product_id'] ?? 0);
+                    $qty = (int)($r['quantity'] ?? 0);
+                    $unitCost = (float)($r['unit_cost'] ?? 0);
+                    if ($vendorId <= 0 && $productId <= 0) {
+                        continue;
+                    }
+                    if ($vendorId <= 0 || $productId <= 0 || $qty <= 0 || $unitCost < 0) {
+                        throw new \RuntimeException('Row #' . ($idx + 1) . ': Vendor, Product, Quantity (>0), and Unit Cost are required.');
+                    }
+
+                    $pDate = trim((string)($r['purchase_date'] ?? date('Y-m-d')));
+                    $invNo = trim((string)($r['vendor_invoice_no'] ?? '')) ?: null;
+                    $paid = max(0.0, (float)($r['paid_amount'] ?? 0));
+                    $pMode = strtoupper(trim((string)($r['payment_mode'] ?? 'CASH')));
+
+                    $lineTotal = Financial::mul((string)$qty, Financial::toDecimal($unitCost));
+                    $paidDec = Financial::toDecimal(min((float)$lineTotal, $paid));
+                    $dueDec = Financial::sub($lineTotal, $paidDec);
+                    $pStatus = ((float)$dueDec <= 0.00) ? 'PAID' : (((float)$paidDec > 0.00) ? 'PARTIAL' : 'UNPAID');
+                    $pNum = 'PUR-' . date('Ymd', strtotime($pDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+
+                    Database::execute("
+                        INSERT INTO purchases (
+                            purchase_number, vendor_id, purchase_date, vendor_invoice_no,
+                            total_amount, paid_amount, due_amount, payment_status, notes,
+                            created_by, created_at, updated_at
+                        ) VALUES (
+                            :pnum, :vid, :pdate, :inv,
+                            :tot, :paid, :due, :ps, 'Bulk purchase entry',
+                            :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':pnum'  => $pNum,
+                        ':vid'   => $vendorId,
+                        ':pdate' => $pDate,
+                        ':inv'   => $invNo,
+                        ':tot'   => $lineTotal,
+                        ':paid'  => $paidDec,
+                        ':due'   => $dueDec,
+                        ':ps'    => $pStatus,
+                        ':cby'   => $operatorId,
+                    ]);
+
+                    $purId = (int)Database::lastInsertId();
+                    Database::execute("
+                        INSERT INTO purchase_items (
+                            purchase_id, product_id, item_type, quantity, unit_cost, subtotal_cost, created_at
+                        ) VALUES (:pur_id, :pid, 'ACCESSORY', :qty, :ucost, :sub, NOW())
+                    ", [
+                        ':pur_id' => $purId,
+                        ':pid'    => $productId,
+                        ':qty'    => $qty,
+                        ':ucost'  => Financial::toDecimal($unitCost),
+                        ':sub'    => $lineTotal,
+                    ]);
+
+                    $stock = Database::fetchOne("SELECT quantity, avg_unit_cost FROM inventory_stock WHERE product_id = :pid FOR UPDATE", [':pid' => $productId]);
+                    $oldQty = $stock ? (int)$stock['quantity'] : 0;
+                    $oldAvg = $stock ? (string)$stock['avg_unit_cost'] : '0.00';
+                    $newQty = $oldQty + $qty;
+                    $newAvg = Financial::weightedAverageCost($oldQty, $oldAvg, $qty, Financial::toDecimal($unitCost));
+
+                    if ($stock) {
+                        Database::execute("UPDATE inventory_stock SET quantity = :q, avg_unit_cost = :a, last_restocked_at = NOW(), updated_at = NOW() WHERE product_id = :pid", [
+                            ':q' => $newQty, ':a' => $newAvg, ':pid' => $productId,
+                        ]);
+                    } else {
+                        Database::execute("INSERT INTO inventory_stock (product_id, quantity, avg_unit_cost, last_restocked_at, updated_at) VALUES (:pid, :q, :a, NOW(), NOW())", [
+                            ':pid' => $productId, ':q' => $newQty, ':a' => $newAvg,
+                        ]);
+                    }
+
+                    Database::execute("
+                        INSERT INTO stock_movements (
+                            product_id, movement_type, quantity_change, quantity_before, quantity_after,
+                            unit_cost, reference_table, reference_id, notes, created_by, created_at
+                        ) VALUES (
+                            :pid, 'PURCHASE', :qc, :qb, :qa, :uc, 'purchases', :rid, :notes, :cby, NOW()
+                        )
+                    ", [
+                        ':pid'   => $productId,
+                        ':qc'    => $qty,
+                        ':qb'    => $oldQty,
+                        ':qa'    => $newQty,
+                        ':uc'    => Financial::toDecimal($unitCost),
+                        ':rid'   => $purId,
+                        ':notes' => "Bulk purchase {$pNum}",
+                        ':cby'   => $operatorId,
+                    ]);
+
+                    if ((float)$paidDec > 0.00) {
+                        $payNum = 'PAY-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
+                        Database::execute("
+                            INSERT INTO payments (
+                                payment_number, transaction_type, reference_table, reference_id, vendor_id,
+                                payment_date, amount, payment_mode, notes, received_by, created_at
+                            ) VALUES (
+                                :pnum, 'PURCHASE_PAYMENT', 'purchases', :rid, :vid,
+                                :pdate, :amt, :mode, 'Bulk purchase payment', :rby, NOW()
+                            )
+                        ", [
+                            ':pnum'  => $payNum,
+                            ':rid'   => $purId,
+                            ':vid'   => $vendorId,
+                            ':pdate' => $pDate,
+                            ':amt'   => $paidDec,
+                            ':mode'  => $pMode,
+                            ':rby'   => $operatorId,
+                        ]);
+                    }
+
+                    $createdCount++;
+                }
+
+                if ($createdCount === 0) {
+                    throw new \RuntimeException('No valid purchase rows were entered.');
+                }
+            });
+
+            View::flash('success', "Successfully recorded {$createdCount} purchase consignments!");
+            Security::safeRedirect('/purchases');
+        } catch (\Throwable $e) {
+            View::flash('danger', 'Bulk purchase failed: ' . $e->getMessage());
+            Security::safeRedirect('/purchases/bulk-create');
+        }
+    }
 }

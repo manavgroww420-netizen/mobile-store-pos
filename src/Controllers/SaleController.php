@@ -169,14 +169,22 @@ class SaleController
         $canApplyDiscounts = Authorization::hasPermission('apply_discounts') || Authorization::hasPermission('manage_sales') || Auth::isOwner();
         $canViewCosts = Authorization::hasPermission('view_purchase_costs') || Auth::isOwner();
 
+        $vendors = [];
+        try {
+            $vendors = Database::fetchAll("SELECT id, vendor_name, phone, company_name FROM vendors WHERE is_active = 1 ORDER BY vendor_name ASC");
+        } catch (\Throwable) {}
+        $preselectedVendorId = isset($_GET['vendor_id']) ? (int)$_GET['vendor_id'] : null;
+
         View::render('sales/create', [
-            'pageTitle'         => 'New Counter Sale Entry',
-            'accessories'       => $accessories,
-            'phones'            => $phones,
-            'canApplyDiscounts' => $canApplyDiscounts,
-            'canViewCosts'      => $canViewCosts,
-            'todayDate'         => date('Y-m-d'),
-            'nowTime'           => date('H:i:s'),
+            'pageTitle'           => 'New Counter Sale Entry',
+            'accessories'         => $accessories,
+            'phones'              => $phones,
+            'vendors'             => $vendors,
+            'preselectedVendorId' => $preselectedVendorId,
+            'canApplyDiscounts'   => $canApplyDiscounts,
+            'canViewCosts'        => $canViewCosts,
+            'todayDate'           => date('Y-m-d'),
+            'nowTime'             => date('H:i:s'),
         ], 'main');
     }
 
@@ -196,8 +204,24 @@ class SaleController
 
         $saleDate        = trim($_POST['sale_date'] ?? date('Y-m-d'));
         $saleTime        = trim($_POST['sale_time'] ?? date('H:i:s'));
+        $salePartyType   = strtoupper(trim($_POST['sale_party_type'] ?? 'CUSTOMER'));
+        if (!in_array($salePartyType, ['CUSTOMER', 'VENDOR'], true)) {
+            $salePartyType = 'CUSTOMER';
+        }
+        $vendorId        = ($salePartyType === 'VENDOR') ? (int)($_POST['vendor_id'] ?? 0) : null;
         $customerName    = trim($_POST['customer_name'] ?? '');
         $customerPhone   = trim($_POST['customer_phone'] ?? '');
+        if ($salePartyType === 'VENDOR' && $vendorId > 0) {
+            $vRow = Database::fetchOne("SELECT vendor_name, phone FROM vendors WHERE id = :vid", [':vid' => $vendorId]);
+            if ($vRow) {
+                if ($customerName === '') {
+                    $customerName = (string)$vRow['vendor_name'];
+                }
+                if ($customerPhone === '' && !empty($vRow['phone'])) {
+                    $customerPhone = (string)$vRow['phone'];
+                }
+            }
+        }
         $notes           = trim($_POST['notes'] ?? '');
         $discountRaw     = trim($_POST['discount_amount'] ?? '0.00');
         $initialPayRaw   = trim($_POST['initial_payment'] ?? '0.00');
@@ -269,7 +293,7 @@ class SaleController
             $createdSaleNumber = '';
 
             Database::transaction(function() use (
-                $saleDate, $saleTime, $customerName, $customerPhone, $notes,
+                $saleDate, $saleTime, $salePartyType, $vendorId, $customerName, $customerPhone, $notes,
                 $discountAmount, $initialPayment, $paymentMode, $transactionRef,
                 $rawItems, $cashierId, &$createdSaleId, &$createdSaleNumber
             ) {
@@ -458,36 +482,81 @@ class SaleController
                     $paymentStatus = 'PARTIAL';
                 }
 
-                // 5. Insert sales header
-                Database::execute("
-                    INSERT INTO sales (
-                        sale_number, sale_date, sale_time, customer_name, customer_phone,
-                        subtotal_amount, discount_amount, final_total_amount,
-                        paid_amount, due_amount, payment_status, total_cost_basis, gross_profit,
-                        notes, created_by, created_at, updated_at
-                    ) VALUES (
-                        :snum, :sdate, :stime, :cname, :cphone,
-                        :subtotal, :discount, :final_total,
-                        :paid, :due, :pstatus, :cost_basis, :profit,
-                        :notes, :creator, NOW(), NOW()
-                    )
-                ", [
-                    ':snum'        => $saleNumber,
-                    ':sdate'       => $saleDate,
-                    ':stime'       => $saleTime,
-                    ':cname'       => $customerName !== '' ? $customerName : null,
-                    ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
-                    ':subtotal'    => $subtotalAmount,
-                    ':discount'    => $discountAmount,
-                    ':final_total' => $finalTotalAmount,
-                    ':paid'        => $paidAmount,
-                    ':due'         => $dueAmount,
-                    ':pstatus'     => $paymentStatus,
-                    ':cost_basis'  => $totalCostBasis,
-                    ':profit'      => $grossProfit,
-                    ':notes'       => $notes !== '' ? $notes : null,
-                    ':creator'     => $cashierId,
-                ]);
+                // 5. Insert sales header (schema-adaptive for sale_party_type & vendor_id)
+                $hasPartyCols = false;
+                try {
+                    $sCols = Database::fetchAll("DESCRIBE sales");
+                    $hasPartyCols = in_array('sale_party_type', array_column($sCols, 'Field'), true);
+                } catch (\Throwable) {
+                    try {
+                        $sCols = Database::fetchAll("PRAGMA table_info(sales)");
+                        $hasPartyCols = in_array('sale_party_type', array_column($sCols, 'name'), true);
+                    } catch (\Throwable) {}
+                }
+
+                if ($hasPartyCols) {
+                    Database::execute("
+                        INSERT INTO sales (
+                            sale_number, sale_date, sale_time, sale_party_type, vendor_id, customer_name, customer_phone,
+                            subtotal_amount, discount_amount, final_total_amount,
+                            paid_amount, due_amount, payment_status, total_cost_basis, gross_profit,
+                            notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :snum, :sdate, :stime, :ptype, :vid, :cname, :cphone,
+                            :subtotal, :discount, :final_total,
+                            :paid, :due, :pstatus, :cost_basis, :profit,
+                            :notes, :creator, NOW(), NOW()
+                        )
+                    ", [
+                        ':snum'        => $saleNumber,
+                        ':sdate'       => $saleDate,
+                        ':stime'       => $saleTime,
+                        ':ptype'       => $salePartyType,
+                        ':vid'         => ($salePartyType === 'VENDOR' && $vendorId > 0) ? $vendorId : null,
+                        ':cname'       => $customerName !== '' ? $customerName : null,
+                        ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
+                        ':subtotal'    => $subtotalAmount,
+                        ':discount'    => $discountAmount,
+                        ':final_total' => $finalTotalAmount,
+                        ':paid'        => $paidAmount,
+                        ':due'         => $dueAmount,
+                        ':pstatus'     => $paymentStatus,
+                        ':cost_basis'  => $totalCostBasis,
+                        ':profit'      => $grossProfit,
+                        ':notes'       => $notes !== '' ? $notes : null,
+                        ':creator'     => $cashierId,
+                    ]);
+                } else {
+                    Database::execute("
+                        INSERT INTO sales (
+                            sale_number, sale_date, sale_time, customer_name, customer_phone,
+                            subtotal_amount, discount_amount, final_total_amount,
+                            paid_amount, due_amount, payment_status, total_cost_basis, gross_profit,
+                            notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :snum, :sdate, :stime, :cname, :cphone,
+                            :subtotal, :discount, :final_total,
+                            :paid, :due, :pstatus, :cost_basis, :profit,
+                            :notes, :creator, NOW(), NOW()
+                        )
+                    ", [
+                        ':snum'        => $saleNumber,
+                        ':sdate'       => $saleDate,
+                        ':stime'       => $saleTime,
+                        ':cname'       => $customerName !== '' ? $customerName : null,
+                        ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
+                        ':subtotal'    => $subtotalAmount,
+                        ':discount'    => $discountAmount,
+                        ':final_total' => $finalTotalAmount,
+                        ':paid'        => $paidAmount,
+                        ':due'         => $dueAmount,
+                        ':pstatus'     => $paymentStatus,
+                        ':cost_basis'  => $totalCostBasis,
+                        ':profit'      => $grossProfit,
+                        ':notes'       => $notes !== '' ? $notes : null,
+                        ':creator'     => $cashierId,
+                    ]);
+                }
 
                 $saleId = (int)Database::lastInsertId();
                 $createdSaleId = $saleId;
@@ -920,6 +989,139 @@ class SaleController
             View::flash('danger', 'Payment rejected: ' . $e->getMessage());
             Security::safeRedirect("/sales/{$id}/payments/create");
         }
+    }
+
+    /**
+     * Edit line item selling prices on an existing non-voided sale (manage_sales / Owner).
+     */
+    public function editPrices(array $params): void
+    {
+        Auth::requireLogin();
+        if (!Authorization::hasPermission('manage_sales') && !Auth::isOwner()) {
+            View::flash('danger', 'Permission denied: Only Owner or manage_sales staff can edit saved sale prices.');
+            Security::safeRedirect('/sales');
+            return;
+        }
+
+        Security::requireCsrfToken();
+
+        $saleId = (int)($params['id'] ?? 0);
+        $newPrices = $_POST['prices'] ?? [];
+        if ($saleId <= 0 || !is_array($newPrices) || empty($newPrices)) {
+            View::flash('danger', 'Invalid price edit request.');
+            Security::safeRedirect("/sales/{$saleId}");
+            return;
+        }
+
+        try {
+            Database::transaction(function () use ($saleId, $newPrices) {
+                $sale = Database::fetchOne("SELECT * FROM sales WHERE id = :id FOR UPDATE", [':id' => $saleId]);
+                if (!$sale) {
+                    throw new \RuntimeException('Sale record not found.');
+                }
+                if ((int)$sale['is_voided'] === 1) {
+                    throw new \RuntimeException('Cannot edit prices of a voided sale.');
+                }
+
+                $items = Database::fetchAll("SELECT * FROM sale_items WHERE sale_id = :sid FOR UPDATE", [':sid' => $saleId]);
+                $subtotalAcc = '0.00';
+                $allocInput = [];
+                $updatedRows = [];
+
+                foreach ($items as $it) {
+                    $itemId = (int)$it['id'];
+                    $unitPrice = array_key_exists($itemId, $newPrices)
+                        ? Financial::toDecimal((float)$newPrices[$itemId])
+                        : Financial::toDecimal((float)$it['unit_sale_price']);
+                    if ((float)$unitPrice < 0) {
+                        throw new \RuntimeException('Unit price cannot be negative.');
+                    }
+                    $qty = (int)$it['quantity'];
+                    $lineSub = Financial::mul((string)$qty, $unitPrice);
+                    $subtotalAcc = Financial::add($subtotalAcc, $lineSub);
+
+                    $allocInput[$itemId] = [
+                        'id'       => $itemId,
+                        'subtotal' => $lineSub,
+                        'cost'     => Financial::toDecimal((float)$it['subtotal_cost']),
+                    ];
+                    $updatedRows[$itemId] = [
+                        'unit_sale_price' => $unitPrice,
+                        'subtotal_price'  => $lineSub,
+                    ];
+                }
+
+                $discount = Financial::toDecimal((float)$sale['discount_amount']);
+                if ((float)$discount > (float)$subtotalAcc) {
+                    throw new \RuntimeException("New subtotal (₹{$subtotalAcc}) cannot be less than existing discount (₹{$discount}).");
+                }
+
+                $allocs = Financial::allocateDiscountProportionally(array_values($allocInput), $discount);
+                $allocById = [];
+                foreach ($allocs as $a) {
+                    $allocById[(int)$a['id']] = $a;
+                }
+
+                foreach ($updatedRows as $itemId => $u) {
+                    $a = $allocById[$itemId];
+                    Database::execute("
+                        UPDATE sale_items
+                        SET unit_sale_price = :up, subtotal_price = :sp,
+                            discount_allocated = :da, net_sale_price = :np, item_profit = :ip
+                        WHERE id = :id
+                    ", [
+                        ':up' => $u['unit_sale_price'],
+                        ':sp' => $u['subtotal_price'],
+                        ':da' => $a['discount'],
+                        ':np' => $a['net_price'],
+                        ':ip' => $a['profit'],
+                        ':id' => $itemId,
+                    ]);
+                }
+
+                $finalTotal = Financial::sub($subtotalAcc, $discount);
+                $paid = Financial::toDecimal((float)$sale['paid_amount']);
+                $due = Financial::sub($finalTotal, $paid);
+                if ((float)$due <= 0.00) {
+                    $due = '0.00';
+                    $pStatus = 'PAID';
+                } elseif ((float)$paid > 0.00) {
+                    $pStatus = 'PARTIAL';
+                } else {
+                    $pStatus = 'UNPAID';
+                }
+                $grossProfit = Financial::sub($finalTotal, Financial::toDecimal((float)$sale['total_cost_basis']));
+
+                Database::execute("
+                    UPDATE sales
+                    SET subtotal_amount = :sub, final_total_amount = :ft,
+                        due_amount = :due, payment_status = :ps, gross_profit = :gp, updated_at = NOW()
+                    WHERE id = :id
+                ", [
+                    ':sub' => $subtotalAcc,
+                    ':ft'  => $finalTotal,
+                    ':due' => $due,
+                    ':ps'  => $pStatus,
+                    ':gp'  => $grossProfit,
+                    ':id'  => $saleId,
+                ]);
+
+                AuditLogger::log(
+                    'SALE_PRICE_EDITED',
+                    'sales',
+                    $saleId,
+                    ['final_total_amount' => $sale['final_total_amount']],
+                    ['final_total_amount' => $finalTotal],
+                    "Edited line prices on Sale {$sale['sale_number']}"
+                );
+            });
+
+            View::flash('success', 'Sale item prices and financial totals updated successfully.');
+        } catch (\Throwable $e) {
+            View::flash('danger', 'Failed to update prices: ' . $e->getMessage());
+        }
+
+        Security::safeRedirect("/sales/{$saleId}");
     }
 
     /**

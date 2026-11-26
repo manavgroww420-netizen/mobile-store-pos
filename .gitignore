@@ -1,9 +1,11 @@
 # Environment file (credentials & local store config)
 .env
 
-# Storage logs
+# Storage logs & private KYC uploads
 storage/logs/*.log
 storage/logs/*.txt
+storage/uploads/kyc/*
+!storage/uploads/kyc/.htaccess
 
 # Test artifacts & cookies
 tests/cookie.txt

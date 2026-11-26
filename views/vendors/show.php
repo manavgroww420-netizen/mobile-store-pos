@@ -36,6 +36,9 @@ use AMH\Security;
                     <a href="/purchases/create?vendor_id=<?= (int)$vendor['id'] ?>" class="btn btn-primary">
                         <span>&#43;</span> New Purchase Consignment
                     </a>
+                    <a href="/sales/create?vendor_id=<?= (int)$vendor['id'] ?>" class="btn btn-secondary">
+                        <span>&#128176;</span> Sell to Vendor (B2B)
+                    </a>
                 <?php endif; ?>
                 <a href="/vendors/<?= (int)$vendor['id'] ?>/edit" class="btn btn-outline">
                     Edit Vendor

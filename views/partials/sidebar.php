@@ -132,15 +132,25 @@ $currentUri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
             <?php endif; ?>
         </ul>
 
-        <?php if (has_permission('manage_users')): ?>
+        <?php if (has_permission('manage_users') || \AMH\Auth::isOwner()): ?>
         <div class="nav-section-title">Administration</div>
         <ul class="nav-menu">
+            <?php if (has_permission('manage_users')): ?>
             <li class="nav-item">
                 <a href="/users" class="nav-link <?= str_starts_with($currentUri, '/users') ? 'active' : '' ?>">
                     <span class="nav-icon">&#128101;</span>
                     <span>Staff &amp; Permissions</span>
                 </a>
             </li>
+            <?php endif; ?>
+            <?php if (\AMH\Auth::isOwner()): ?>
+            <li class="nav-item">
+                <a href="/settings" class="nav-link <?= str_starts_with($currentUri, '/settings') ? 'active' : '' ?>">
+                    <span class="nav-icon">&#9881;</span>
+                    <span>Store Settings</span>
+                </a>
+            </li>
+            <?php endif; ?>
         </ul>
         <?php endif; ?>
     </nav>

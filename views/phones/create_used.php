@@ -25,7 +25,7 @@ use AMH\Security;
         </div>
     </div>
     <div class="card-body">
-        <form method="POST" action="/phones/create-used" id="usedPhoneForm">
+        <form method="POST" action="/phones/create-used" id="usedPhoneForm" enctype="multipart/form-data">
             <?= Security::csrfField() ?>
 
             <!-- Catalog Model Selection -->
@@ -231,6 +231,32 @@ use AMH\Security;
                 </div>
             </div>
 
+            <!-- Aadhaar Card Front & Back Photo KYC -->
+            <div style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 18px; margin-bottom: 24px;">
+                <h3 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 12px; color: var(--text-main);">
+                    <span>&#128247;</span> Aadhaar / ID Card Photo Upload (Front &amp; Back)
+                </h3>
+                <div class="grid grid-cols-2" style="gap: 16px;">
+                    <div>
+                        <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem;">
+                            Aadhaar Front Photo
+                        </label>
+                        <input type="file" name="aadhaar_front_photo" id="aadhaar_front_photo" accept="image/jpeg,image/png,image/webp" capture="environment" class="form-control" onchange="previewKyc(this, 'prev-front')">
+                        <img id="prev-front" style="display: none; margin-top: 8px; max-height: 120px; border-radius: 6px; border: 1px solid #cbd5e1;">
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem;">
+                            Aadhaar Back Photo
+                        </label>
+                        <input type="file" name="aadhaar_back_photo" id="aadhaar_back_photo" accept="image/jpeg,image/png,image/webp" capture="environment" class="form-control" onchange="previewKyc(this, 'prev-back')">
+                        <img id="prev-back" style="display: none; margin-top: 8px; max-height: 120px; border-radius: 6px; border: 1px solid #cbd5e1;">
+                    </div>
+                </div>
+                <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;">
+                    Stored privately outside the web root (JPEG/PNG/WEBP, max 5MB each). Only authorized staff can view.
+                </div>
+            </div>
+
             <div style="display: flex; gap: 12px; align-items: center;">
                 <button type="submit" class="btn btn-secondary" style="padding: 10px 24px; font-size: 0.95rem;">
                     <span>&#10003;</span> Purchase &amp; Register Second-Hand Mobile
@@ -306,4 +332,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (im1 && im1.value) validateImeiInput(im1, 'imei1_status');
     if (im2 && im2.value) validateImeiInput(im2, 'imei2_status');
 });
+
+function previewKyc(input, imgId) {
+    const img = document.getElementById(imgId);
+    if (input.files && input.files[0]) {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            img.src = e.target.result;
+            img.style.display = 'block';
+        };
+        reader.readAsDataURL(input.files[0]);
+    } else {
+        img.style.display = 'none';
+    }
+}
 </script>

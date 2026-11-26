@@ -94,7 +94,7 @@ class FoundationTest
     {
         echo "--- 1. Testing Configuration & Bootstrap ---\n";
         $config = require AMH_CONFIG_PATH . '/config.php';
-        $this->assert(isset($config['app']['name']) && $config['app']['name'] === 'ABHISHEK MOBILE HUB', 'Config: App Name is ABHISHEK MOBILE HUB');
+        $this->assert(!empty($config['app']['name']) && $config['app']['name'] !== 'ABHISHEK MOBILE HUB', 'Config: App Name is customizable and not hardcoded');
         $this->assert(date_default_timezone_get() === 'Asia/Kolkata', 'Config: Timezone correctly set to Asia/Kolkata');
         $this->assert(isset($config['security']['encryption_key']), 'Config: AES encryption key configured');
     }

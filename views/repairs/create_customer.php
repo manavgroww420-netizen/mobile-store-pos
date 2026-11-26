@@ -167,6 +167,24 @@ use AMH\Security;
                 </div>
             </div>
 
+            <!-- Component Warranty Coverage Card -->
+            <div class="card" style="margin-top: 24px;">
+                <div class="card-header" style="background: #fff; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+                    <div class="card-title">
+                        <span>&#128737;</span> Repair Warranty Coverage (Optional)
+                    </div>
+                    <button type="button" id="btn-add-warranty" class="btn btn-outline btn-sm">
+                        + Add Warranty Item
+                    </button>
+                </div>
+                <div class="card-body">
+                    <div id="warranty-rows-container" style="display: flex; flex-direction: column; gap: 10px;"></div>
+                    <div id="no-warranty-msg" style="text-align: center; color: var(--text-muted); font-size: 0.85rem; padding: 10px;">
+                        Click "+ Add Warranty Item" to attach component warranty (e.g. Battery, Motherboard, Display for 3 Months / 6 Months / 1 Year).
+                    </div>
+                </div>
+            </div>
+
         </div>
 
         <!-- Right Column: Financial Calculations & Settlement -->
@@ -492,4 +510,47 @@ use AMH\Security;
 
     // Run initial calculation
     recalcTotals();
+
+    // Dynamic Component Warranty Builder
+    const warrantyParts = <?= json_encode($warrantyParts ?? ['Battery', 'Motherboard', 'Display']) ?>;
+    const warrantyDurations = <?= json_encode($warrantyDurations ?? [['label' => '3 Months', 'days' => 90], ['label' => '6 Months', 'days' => 180], ['label' => '1 Year', 'days' => 365]]) ?>;
+    let wCounter = 0;
+    const wContainer = document.getElementById('warranty-rows-container');
+    const noWMsg = document.getElementById('no-warranty-msg');
+
+    function addWarrantyRow() {
+        const idx = wCounter++;
+        if (noWMsg) noWMsg.style.display = 'none';
+        const row = document.createElement('div');
+        row.className = 'warranty-row';
+        row.style.cssText = 'display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr 36px; gap: 8px; align-items: center; background: #f8fafc; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;';
+
+        const partOptions = warrantyParts.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+        const durOptions = warrantyDurations.map((d, di) => `<option value="${di}" data-label="${escapeHtml(d.label)}" data-days="${parseInt(d.days, 10) || 0}">${escapeHtml(d.label)}</option>`).join('');
+
+        row.innerHTML = `
+            <select name="warranties[${idx}][part_name]" class="form-control form-control-sm">${partOptions}</select>
+            <div>
+                <select class="form-control form-control-sm sel-w-dur">${durOptions}</select>
+                <input type="hidden" name="warranties[${idx}][duration_label]" class="inp-w-label" value="${escapeHtml(warrantyDurations[0]?.label || 'No Warranty')}">
+                <input type="hidden" name="warranties[${idx}][duration_days]" class="inp-w-days" value="${parseInt(warrantyDurations[0]?.days || 0, 10)}">
+            </div>
+            <input type="text" name="warranties[${idx}][notes]" class="form-control form-control-sm" placeholder="Warranty note (optional)">
+            <button type="button" class="btn btn-outline btn-sm" style="color: #dc2626;" onclick="this.closest('.warranty-row').remove();">&times;</button>
+        `;
+
+        const selDur = row.querySelector('.sel-w-dur');
+        selDur.addEventListener('change', function() {
+            const opt = selDur.options[selDur.selectedIndex];
+            row.querySelector('.inp-w-label').value = opt.dataset.label || '';
+            row.querySelector('.inp-w-days').value = opt.dataset.days || '0';
+        });
+
+        wContainer.appendChild(row);
+    }
+
+    const btnAddWarranty = document.getElementById('btn-add-warranty');
+    if (btnAddWarranty) {
+        btnAddWarranty.addEventListener('click', addWarrantyRow);
+    }
 </script>

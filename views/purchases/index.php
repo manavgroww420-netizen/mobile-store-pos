@@ -16,7 +16,13 @@ use AMH\Security;
         </p>
     </div>
     <?php if ($canManage): ?>
-        <div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <a href="/purchases/bulk-create" class="btn btn-outline">
+                <span>&#128203;</span> Bulk Purchase Entry
+            </a>
+            <a href="/sales/create?party=VENDOR" class="btn btn-secondary">
+                <span>&#128176;</span> Sell to Vendor
+            </a>
             <a href="/purchases/create" class="btn btn-primary">
                 <span>&#43;</span> Record New Purchase
             </a>

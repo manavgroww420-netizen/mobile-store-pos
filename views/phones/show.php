@@ -167,6 +167,31 @@ use AMH\Financial;
                                 <div id="revealNotice" style="font-size: 0.72rem; color: #059669; margin-top: 4px; display: none;"></div>
                             </td>
                         </tr>
+                        <?php if (!empty($phone['seller_aadhaar_front_path']) || !empty($phone['seller_aadhaar_back_path'])): ?>
+                        <tr style="border-bottom: 1px solid var(--border-color);">
+                            <td style="padding: 10px 0; color: var(--text-muted); font-weight: 600;">Aadhaar Card Photos</td>
+                            <td style="padding: 10px 0;">
+                                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                                    <?php if (!empty($phone['seller_aadhaar_front_path'])): ?>
+                                        <div>
+                                            <div style="font-size: 0.72rem; color: var(--text-muted); margin-bottom: 4px;">Front</div>
+                                            <a href="/phones/<?= (int)$phone['id'] ?>/kyc/front" target="_blank">
+                                                <img src="/phones/<?= (int)$phone['id'] ?>/kyc/front" alt="Aadhaar Front" style="max-height: 90px; border-radius: 6px; border: 1px solid #cbd5e1;">
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if (!empty($phone['seller_aadhaar_back_path'])): ?>
+                                        <div>
+                                            <div style="font-size: 0.72rem; color: var(--text-muted); margin-bottom: 4px;">Back</div>
+                                            <a href="/phones/<?= (int)$phone['id'] ?>/kyc/back" target="_blank">
+                                                <img src="/phones/<?= (int)$phone['id'] ?>/kyc/back" alt="Aadhaar Back" style="max-height: 90px; border-radius: 6px; border: 1px solid #cbd5e1;">
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
                     <?php endif; ?>
 
                     <tr>

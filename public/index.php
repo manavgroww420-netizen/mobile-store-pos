@@ -28,6 +28,7 @@ defined('AMH_LOGS_PATH') or define('AMH_LOGS_PATH', AMH_STORAGE_PATH . DIRECTORY
 // Load Core Foundation Classes
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'ErrorHandler.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Database.php';
+require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Settings.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Security.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Financial.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'RateLimiter.php';
@@ -55,6 +56,7 @@ require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPA
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'ProfitLossController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'ReportController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'DashboardController.php';
+require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'SettingsController.php';
 
 // Load Configuration
 $config = require AMH_CONFIG_PATH . DIRECTORY_SEPARATOR . 'config.php';
@@ -91,6 +93,97 @@ use AMH\Controllers\LedgerController;
 use AMH\Controllers\ProfitLossController;
 use AMH\Controllers\ReportController;
 use AMH\Controllers\DashboardController;
+use AMH\Controllers\SettingsController;
+
+// --- Barcode / QR / IMEI Scanner API Lookup ---
+Router::get('/api/scanner/lookup', function () {
+    Auth::requireLogin();
+    header('Content-Type: application/json; charset=utf-8');
+
+    $code = trim((string)($_GET['code'] ?? ''));
+    if ($code === '') {
+        echo json_encode(['found' => false]);
+        return;
+    }
+
+    // 1. Check In-Stock Serialized Phone by IMEI-1, IMEI-2, or Serial Number
+    $phone = Database::fetchOne("
+        SELECT ph.id AS phone_id, ph.product_id, ph.phone_type, ph.ram, ph.storage, ph.color,
+               ph.expected_sale_price, d.imei_1, d.imei_2, d.serial_number,
+               pr.brand, pr.model_name, pr.default_sale_price
+        FROM phones ph
+        JOIN devices d ON d.id = ph.device_id
+        JOIN products pr ON pr.id = ph.product_id
+        WHERE ph.status = 'IN_STOCK'
+          AND (d.imei_1 = :c1 OR d.imei_2 = :c2 OR d.serial_number = :c3)
+        LIMIT 1
+    ", [':c1' => $code, ':c2' => $code, ':c3' => $code]);
+
+    if ($phone) {
+        $price = (float)($phone['expected_sale_price'] ?: ($phone['default_sale_price'] ?: 0));
+        echo json_encode([
+            'found' => true,
+            'type'  => 'SERIALIZED_PHONE',
+            'item'  => [
+                'phone_id'   => (int)$phone['phone_id'],
+                'product_id' => (int)$phone['product_id'],
+                'label'      => trim($phone['brand'] . ' ' . $phone['model_name']),
+                'imei_1'     => $phone['imei_1'],
+                'phone_type' => $phone['phone_type'],
+                'storage'    => $phone['storage'],
+                'price'      => number_format($price, 2, '.', ''),
+            ],
+        ]);
+        return;
+    }
+
+    // 2. Check Active Product by Barcode or SKU
+    $product = null;
+    try {
+        $product = Database::fetchOne("
+            SELECT p.id, p.brand, p.model_name, p.variant_name, p.item_type, p.sku, p.barcode,
+                   p.default_sale_price, COALESCE(s.quantity, 0) AS stock_qty,
+                   COALESCE(s.avg_unit_cost, 0.00) AS avg_unit_cost
+            FROM products p
+            LEFT JOIN inventory_stock s ON s.product_id = p.id
+            WHERE p.is_active = 1 AND (p.barcode = :c1 OR p.sku = :c2)
+            LIMIT 1
+        ", [':c1' => $code, ':c2' => $code]);
+    } catch (\Throwable) {
+        $product = Database::fetchOne("
+            SELECT p.id, p.brand, p.model_name, p.item_type, p.sku,
+                   p.default_sale_price, COALESCE(s.quantity, 0) AS stock_qty,
+                   COALESCE(s.avg_unit_cost, 0.00) AS avg_unit_cost
+            FROM products p
+            LEFT JOIN inventory_stock s ON s.product_id = p.id
+            WHERE p.is_active = 1 AND p.sku = :c1
+            LIMIT 1
+        ", [':c1' => $code]);
+    }
+
+    if ($product) {
+        $label = trim($product['brand'] . ' ' . $product['model_name'] . (!empty($product['variant_name']) ? ' (' . $product['variant_name'] . ')' : ''));
+        echo json_encode([
+            'found' => true,
+            'type'  => $product['item_type'],
+            'item'  => [
+                'product_id' => (int)$product['id'],
+                'label'      => $label,
+                'sku'        => $product['sku'],
+                'stock_qty'  => (int)$product['stock_qty'],
+                'price'      => number_format((float)($product['default_sale_price'] ?: 0), 2, '.', ''),
+                'avg_cost'   => number_format((float)($product['avg_unit_cost'] ?: 0), 2, '.', ''),
+            ],
+        ]);
+        return;
+    }
+
+    echo json_encode(['found' => false]);
+});
+
+// --- Store Settings Routes (Owner Only) ---
+Router::get('/settings', [SettingsController::class, 'index']);
+Router::post('/settings', [SettingsController::class, 'update']);
 
 // --- Authentication Routes ---
 Router::get('/login', [AuthController::class, 'showLogin']);
@@ -158,6 +251,8 @@ Router::post('/categories/{id}/delete', [CategoryController::class, 'delete']);
 Router::get('/products', [ProductController::class, 'index']);
 Router::get('/products/create', [ProductController::class, 'create']);
 Router::post('/products/create', [ProductController::class, 'store']);
+Router::get('/products/bulk-create', [ProductController::class, 'bulkCreate']);
+Router::post('/products/bulk-create', [ProductController::class, 'bulkStore']);
 Router::get('/products/{id}', [ProductController::class, 'show']);
 Router::get('/products/{id}/edit', [ProductController::class, 'edit']);
 Router::post('/products/{id}/edit', [ProductController::class, 'update']);
@@ -178,6 +273,7 @@ Router::get('/phones/new/create', [PhoneController::class, 'createNew']);
 Router::post('/phones/new/create', [PhoneController::class, 'storeNew']);
 Router::get('/phones/create-used', [PhoneController::class, 'createUsed']);
 Router::post('/phones/create-used', [PhoneController::class, 'storeUsed']);
+Router::get('/phones/{id}/kyc/{side}', [PhoneController::class, 'viewKycPhoto']);
 Router::get('/phones/used/create', [PhoneController::class, 'createUsed']);
 Router::post('/phones/used/create', [PhoneController::class, 'storeUsed']);
 Router::get('/phones/{id}', [PhoneController::class, 'show']);
@@ -202,6 +298,8 @@ Router::post('/vendors/{id}/delete', [VendorController::class, 'delete']);
 Router::get('/purchases', [PurchaseController::class, 'index']);
 Router::get('/purchases/create', [PurchaseController::class, 'create']);
 Router::post('/purchases/create', [PurchaseController::class, 'store']);
+Router::get('/purchases/bulk-create', [PurchaseController::class, 'bulkCreate']);
+Router::post('/purchases/bulk-create', [PurchaseController::class, 'bulkStore']);
 Router::get('/purchases/{id}', [PurchaseController::class, 'show']);
 Router::get('/purchases/{id}/payments/create', [PurchaseController::class, 'showRecordPayment']);
 Router::post('/purchases/{id}/payments/create', [PurchaseController::class, 'recordPayment']);
@@ -211,6 +309,7 @@ Router::get('/sales', [SaleController::class, 'index']);
 Router::get('/sales/create', [SaleController::class, 'create']);
 Router::post('/sales/create', [SaleController::class, 'store']);
 Router::get('/sales/{id}', [SaleController::class, 'show']);
+Router::post('/sales/{id}/edit-prices', [SaleController::class, 'editPrices']);
 Router::get('/sales/{id}/payments/create', [SaleController::class, 'showRecordPayment']);
 Router::post('/sales/{id}/payments/create', [SaleController::class, 'recordPayment']);
 Router::get('/sales/{id}/return', [ReturnController::class, 'create']);

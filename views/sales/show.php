@@ -42,10 +42,18 @@ use AMH\Security;
         </div>
 
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <button type="button" class="btn btn-primary" onclick="window.print();" title="Print Customer Slip / Thermal Receipt">
-                <span>&#128424;</span> Print Receipt
+            <button type="button" class="btn btn-primary" onclick="printSaleBill('thermal')" title="Print 80mm Thermal Slip">
+                <span>&#128424;</span> Print Thermal Slip
+            </button>
+            <button type="button" class="btn btn-outline" onclick="printSaleBill('a4')" title="Print Full A4 Bill with TOC">
+                <span>&#128196;</span> Print A4 Bill (TOC)
             </button>
             <?php if ((int)$sale['is_voided'] === 0): ?>
+                <?php if (AMH\Authorization::hasPermission('manage_sales') || AMH\Auth::isOwner()): ?>
+                    <button type="button" class="btn btn-outline" style="border-color: #3b82f6; color: #1d4ed8;" onclick="document.getElementById('edit-prices-modal').style.display='flex';">
+                        <span>&#9998;</span> Edit Prices
+                    </button>
+                <?php endif; ?>
                 <?php if ($canPerformSales && (float)$sale['due_amount'] > 0): ?>
                     <a href="/sales/<?= (int)$sale['id'] ?>/payments/create" class="btn btn-secondary">
                         <span>&#128179;</span> Record Payment Receipt
@@ -356,8 +364,43 @@ use AMH\Security;
 </div>
 <?php endif; ?>
 
-<!-- Thermal Receipt Section for 80mm / 58mm POS Printers -->
-<div id="thermal-receipt" class="thermal-receipt-container">
+<!-- Modal for Edit Line Prices -->
+<?php if ((int)$sale['is_voided'] === 0 && (AMH\Authorization::hasPermission('manage_sales') || AMH\Auth::isOwner())): ?>
+<div id="edit-prices-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; padding: 20px;">
+    <div style="background: white; border-radius: 8px; max-width: 580px; width: 100%; padding: 24px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1);">
+        <h3 style="margin-top: 0; color: var(--text-main); font-size: 1.2rem; font-weight: 700;">
+            Edit Item Selling Prices: <?= Security::e($sale['sale_number']) ?>
+        </h3>
+        <form method="POST" action="/sales/<?= (int)$sale['id'] ?>/edit-prices">
+            <?= Security::csrfField() ?>
+            <div style="max-height: 300px; overflow-y: auto; margin-bottom: 16px;">
+                <?php foreach ($items as $it): ?>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #e2e8f0;">
+                        <div>
+                            <div style="font-weight: 600; font-size: 0.9rem;"><?= Security::e($it['brand'] . ' ' . $it['model_name']) ?></div>
+                            <div style="font-size: 0.78rem; color: #64748b;">Qty: <?= (int)$it['quantity'] ?> <?= !empty($it['imei_1']) ? '• IMEI: ' . Security::e($it['imei_1']) : '' ?></div>
+                        </div>
+                        <input type="number" name="prices[<?= (int)$it['id'] ?>]" step="0.01" min="0" value="<?= number_format((float)$it['unit_sale_price'], 2, '.', '') ?>" class="form-control" style="width: 130px; text-align: right; font-weight: 700;" required>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 8px;">
+                <button type="button" class="btn btn-outline" onclick="document.getElementById('edit-prices-modal').style.display='none';">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Updated Prices</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<!-- Thermal & A4 Bill with Customizable TOC -->
+<?php
+$billTitle = setting('bill_sales_title', 'RETAIL SALE ESTIMATE / CASH SLIP');
+$billToc = setting('bill_sales_toc', "1. Goods once sold cannot be returned without original receipt.\n2. Hardware warranty as per manufacturer policy.");
+$billFooter = setting('bill_footer_text', 'THANK YOU FOR YOUR VISIT!');
+$tocLines = array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', (string)$billToc) ?: []));
+?>
+<div id="thermal-receipt" class="thermal-receipt-container mode-thermal">
     <div class="thermal-header">
         <h2 class="thermal-shop-name"><?= Security::e($appName ?? 'Mobile Hub POS') ?></h2>
         <?php if (!empty($appTagline)): ?>
@@ -370,15 +413,15 @@ use AMH\Security;
             <p class="thermal-contact">Ph: <?= Security::e($appPhone) ?></p>
         <?php endif; ?>
         <div class="thermal-divider">================================</div>
-        <div class="thermal-title">RETAIL SALE ESTIMATE / CASH SLIP</div>
-        <div class="thermal-subtext">(Not a Tax Invoice - Composition / Unregistered Dealer)</div>
+        <div class="thermal-title"><?= Security::e($billTitle) ?></div>
+        <div class="thermal-subtext">(Not a Tax Invoice - Zero-GST Internal Slip)</div>
         <div class="thermal-divider">--------------------------------</div>
     </div>
     <div class="thermal-meta">
-        <div><strong>Slip No:</strong> <?= Security::e($sale['sale_number']) ?></div>
+        <div><strong>Bill / Slip No:</strong> <?= Security::e($sale['sale_number']) ?></div>
         <div><strong>Date:</strong> <?= Security::e($sale['sale_date']) ?> <?= Security::e(substr($sale['sale_time'], 0, 5)) ?></div>
         <div><strong>Cashier:</strong> <?= Security::e($sale['cashier_username'] ?? 'Staff') ?></div>
-        <div><strong>Customer:</strong> <?= Security::e($sale['customer_name'] ?? 'Walk-in Customer') ?></div>
+        <div><strong>Party:</strong> <?= Security::e($sale['customer_name'] ?? 'Walk-in Customer') ?><?= (($sale['sale_party_type'] ?? 'CUSTOMER') === 'VENDOR') ? ' [VENDOR B2B]' : '' ?></div>
         <?php if (!empty($sale['customer_phone'])): ?>
             <div><strong>Contact:</strong> <?= Security::e($sale['customer_phone']) ?></div>
         <?php endif; ?>
@@ -397,7 +440,7 @@ use AMH\Security;
             <?php foreach ($items as $it): ?>
                 <tr>
                     <td colspan="4" style="text-align: left; font-weight: bold; padding-top: 4px;">
-                        <?= Security::e($it['product_name'] ?? 'Item') ?>
+                        <?= Security::e(trim(($it['brand'] ?? '') . ' ' . ($it['model_name'] ?? 'Item'))) ?>
                         <?php if (!empty($it['imei_1'])): ?>
                             <br><small style="font-weight: normal; font-family: monospace;">IMEI: <?= Security::e($it['imei_1']) ?></small>
                         <?php endif; ?>
@@ -406,8 +449,8 @@ use AMH\Security;
                 <tr>
                     <td style="text-align: left;">&nbsp;</td>
                     <td style="text-align: center;"><?= (int)$it['quantity'] ?></td>
-                    <td style="text-align: right;">₹<?= number_format((float)$it['unit_price'], 2) ?></td>
-                    <td style="text-align: right;">₹<?= number_format((float)$it['subtotal'], 2) ?></td>
+                    <td style="text-align: right;">₹<?= number_format((float)$it['unit_sale_price'], 2) ?></td>
+                    <td style="text-align: right;">₹<?= number_format((float)$it['line_subtotal_price'], 2) ?></td>
                 </tr>
             <?php endforeach; ?>
         </tbody>
@@ -425,13 +468,22 @@ use AMH\Security;
     </div>
     <div class="thermal-divider">================================</div>
     <div class="thermal-footer">
-        <p>*** Terms &amp; Conditions ***</p>
-        <p>1. Goods once sold cannot be returned without original receipt.</p>
-        <p>2. Hardware warranty as per manufacturer / seller terms.</p>
-        <p>3. Physical / water damage void any repair guarantee.</p>
-        <p style="margin-top: 8px; font-weight: bold;">THANK YOU FOR YOUR VISIT!</p>
+        <p style="font-weight: bold; margin-bottom: 4px;">*** Terms &amp; Conditions (TOC) ***</p>
+        <?php foreach ($tocLines as $tl): ?>
+            <p style="text-align: left;"><?= Security::e($tl) ?></p>
+        <?php endforeach; ?>
+        <p style="margin-top: 10px; font-weight: bold;"><?= Security::e($billFooter) ?></p>
     </div>
 </div>
+
+<script>
+function printSaleBill(mode) {
+    const el = document.getElementById('thermal-receipt');
+    el.classList.remove('mode-thermal', 'mode-a4');
+    el.classList.add(mode === 'a4' ? 'mode-a4' : 'mode-thermal');
+    window.print();
+}
+</script>
 
 <style>
 .thermal-receipt-container {
@@ -444,7 +496,7 @@ use AMH\Security;
     #thermal-receipt, #thermal-receipt * {
         visibility: visible;
     }
-    #thermal-receipt {
+    #thermal-receipt.mode-thermal {
         display: block !important;
         position: absolute;
         left: 0;
@@ -458,20 +510,42 @@ use AMH\Security;
         color: #000;
         background: #fff;
     }
+    #thermal-receipt.mode-a4 {
+        display: block !important;
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 190mm;
+        margin: 10mm auto;
+        padding: 8mm;
+        border: 1px solid #334155;
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 13px;
+        line-height: 1.45;
+        color: #000;
+        background: #fff;
+    }
     .thermal-header { text-align: center; }
     .thermal-shop-name { font-size: 16px; font-weight: bold; margin: 0 0 3px 0; text-transform: uppercase; }
+    .mode-a4 .thermal-shop-name { font-size: 22px; }
     .thermal-tagline { font-size: 10px; margin: 0 0 2px 0; }
     .thermal-contact { font-size: 9px; margin: 0 0 2px 0; }
+    .mode-a4 .thermal-contact { font-size: 12px; }
     .thermal-title { font-size: 10px; font-weight: bold; margin: 3px 0; }
+    .mode-a4 .thermal-title { font-size: 14px; }
     .thermal-subtext { font-size: 8px; margin-bottom: 3px; }
     .thermal-divider { text-align: center; font-size: 10px; margin: 3px 0; overflow: hidden; white-space: nowrap; }
     .thermal-meta { font-size: 10px; margin: 4px 0; }
+    .mode-a4 .thermal-meta { font-size: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     .thermal-table { width: 100%; border-collapse: collapse; font-size: 10px; margin: 4px 0; }
+    .mode-a4 .thermal-table { font-size: 12px; margin: 10px 0; }
     .thermal-table th, .thermal-table td { padding: 2px 0; }
     .thermal-summary { font-size: 10px; margin: 4px 0; }
+    .mode-a4 .thermal-summary { font-size: 13px; max-width: 300px; margin-left: auto; }
     .thermal-sum-row { display: flex; justify-content: space-between; padding: 1px 0; }
     .thermal-sum-grand { font-size: 12px; font-weight: bold; border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 3px 0; margin: 3px 0; }
     .thermal-footer { text-align: center; font-size: 9px; margin-top: 6px; }
+    .mode-a4 .thermal-footer { font-size: 11px; margin-top: 16px; border-top: 1px solid #cbd5e1; padding-top: 8px; }
     .thermal-footer p { margin: 2px 0; }
 }
 </style>

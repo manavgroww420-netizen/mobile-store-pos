@@ -10,6 +10,12 @@
     <p style="color: var(--text-muted); font-size: 0.85rem; margin: 0;">Enter your staff or owner credentials to continue</p>
 </div>
 
+<?php if (!empty($_GET['timeout'])): ?>
+<div style="background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; padding: 10px 14px; border-radius: 6px; margin-bottom: 18px; font-size: 0.85rem;">
+    <strong>Session Timed Out:</strong> You were automatically signed out due to inactivity. Please log in again.
+</div>
+<?php endif; ?>
+
 <form method="POST" action="/login" data-prevent-double-submit autocomplete="off">
     <?= csrf_field() ?>
 
