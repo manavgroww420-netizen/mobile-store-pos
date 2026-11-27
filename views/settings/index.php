@@ -71,11 +71,18 @@ use AMH\Security;
                     <small style="color: var(--text-muted);">Optional idle timeout for Staff accounts. Set to 0 to keep staff signed in during their shift.</small>
                 </div>
                 <hr style="margin: 16px 0; border-color: var(--border-color);">
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group" style="margin-bottom: 12px;">
                     <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600;">
                         <input type="checkbox" name="scanner_autofocus" value="1" <?= ($settings['scanner_autofocus'] ?? '1') === '1' ? 'checked' : '' ?>>
                         <span>Auto-Focus Barcode / QR Scanner Input on Sales &amp; Purchases</span>
                     </label>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600;">
+                        <input type="checkbox" name="kyc_required_for_vendors" value="1" <?= ($settings['kyc_required_for_vendors'] ?? '0') === '1' ? 'checked' : '' ?>>
+                        <span>Require KYC (Aadhaar/ID) When Buying Used Phones From Vendors/Dealers</span>
+                    </label>
+                    <small style="color: var(--text-muted);">Always mandatory for walk-in customers; optional for registered vendors unless checked.</small>
                 </div>
             </div>
         </div>

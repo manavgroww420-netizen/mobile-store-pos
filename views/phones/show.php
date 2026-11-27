@@ -125,7 +125,20 @@ use AMH\Financial;
                     <tr style="border-bottom: 1px solid var(--border-color);">
                         <td style="padding: 10px 0; color: var(--text-muted); width: 140px; font-weight: 600;">Acquisition Source</td>
                         <td style="padding: 10px 0; font-weight: 700;">
-                            <?= ($phone['acquisition_source'] === 'CUSTOMER_BUYBACK') ? 'Walk-in Customer Buyback' : 'Wholesale Vendor Consignment' ?>
+                            <?php if ($phone['acquisition_source'] === 'CUSTOMER_BUYBACK'): ?>
+                                Walk-in Customer Buyback
+                            <?php elseif ($phone['phone_type'] === 'SECOND_HAND'): ?>
+                                Second-Hand Vendor Purchase
+                            <?php else: ?>
+                                Wholesale Vendor Consignment
+                            <?php endif; ?>
+                            <?php if (!empty($phone['linked_purchase_id'])): ?>
+                                <div style="font-size: 0.78rem; font-weight: 600; margin-top: 2px;">
+                                    <a href="/purchases/<?= (int)$phone['linked_purchase_id'] ?>" style="color: var(--primary);">
+                                        <?= Security::e($phone['linked_purchase_number']) ?> (<?= Security::e($phone['linked_purchase_status']) ?>) &rarr;
+                                    </a>
+                                </div>
+                            <?php endif; ?>
                         </td>
                     </tr>
                     <tr style="border-bottom: 1px solid var(--border-color);">
@@ -139,7 +152,16 @@ use AMH\Financial;
                         <tr style="border-bottom: 1px solid var(--border-color);">
                             <td style="padding: 10px 0; color: var(--text-muted); font-weight: 600;">Seller Full Name</td>
                             <td style="padding: 10px 0; font-weight: 700;">
-                                <?= Security::e($phone['seller_name'] ?? 'N/A') ?>
+                                <?php if (!empty($phone['linked_party_id'])): ?>
+                                    <a href="/parties/<?= (int)$phone['linked_party_id'] ?>" style="color: var(--primary); text-decoration: none;">
+                                        <?= Security::e($phone['seller_name'] ?? ($phone['linked_party_name'] ?? 'N/A')) ?>
+                                    </a>
+                                    <?php if (!empty($phone['linked_party_business'])): ?>
+                                        <span style="font-size: 0.75rem; font-weight: 500; color: var(--text-muted);"> (<?= Security::e($phone['linked_party_business']) ?>)</span>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <?= Security::e($phone['seller_name'] ?? 'N/A') ?>
+                                <?php endif; ?>
                             </td>
                         </tr>
                         <tr style="border-bottom: 1px solid var(--border-color);">

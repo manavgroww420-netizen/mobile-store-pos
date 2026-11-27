@@ -6,7 +6,9 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
+use AMH\Settings;
 use AMH\Financial;
 use AMH\AuditLogger;
 use AMH\View;
@@ -413,14 +415,38 @@ class PhoneController
             ORDER BY brand ASC, model_name ASC
         ");
 
+        $parties = Database::fetchAll("
+            SELECT pt.id, pt.display_name, pt.business_name, pt.phone, pt.is_customer, pt.is_supplier,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM phones ph
+                       WHERE ph.seller_party_id = pt.id
+                         AND (ph.seller_aadhaar_encrypted IS NOT NULL OR ph.seller_id_number_masked IS NOT NULL)
+                   ) THEN 1 ELSE 0 END AS has_saved_kyc
+            FROM parties pt
+            WHERE pt.is_active = 1
+            ORDER BY pt.display_name ASC
+        ");
+
+        $preselectedPartyId = (int)($_GET['party_id'] ?? 0);
+        $preParty = $preselectedPartyId > 0 ? Party::findById($preselectedPartyId) : null;
+        $defaultBoughtFrom = ($preParty && trim((string)($preParty['business_name'] ?? '')) !== '') ? 'VENDOR' : 'CUSTOMER';
+
         View::render('phones/create_used', [
-            'pageTitle'   => 'Second-Hand Mobile Intake',
-            'products'    => $products,
-            'formData'    => [
-                'purchase_date'  => date('Y-m-d'),
-                'seller_id_type' => 'AADHAAR',
+            'pageTitle'             => 'Second-Hand Mobile Intake',
+            'products'              => $products,
+            'parties'               => $parties,
+            'kycRequiredForVendors' => Settings::get('kyc_required_for_vendors', '0') === '1',
+            'formData'              => [
+                'bought_from'     => $defaultBoughtFrom,
+                'seller_party_id' => $preParty ? (int)$preParty['id'] : '',
+                'seller_name'     => $preParty ? $preParty['display_name'] : '',
+                'seller_phone'    => $preParty ? (string)($preParty['phone'] ?? '') : '',
+                'purchase_date'   => date('Y-m-d'),
+                'seller_id_type'  => 'AADHAAR',
+                'payment_option'  => 'PAID_NOW',
+                'payment_mode'    => 'CASH',
             ],
-            'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
+            'canViewCost'           => Authorization::hasPermission('view_purchase_costs'),
         ], 'main');
     }
 
@@ -441,6 +467,13 @@ class PhoneController
             return;
         }
 
+        $boughtFrom        = strtoupper(trim($_POST['bought_from'] ?? 'CUSTOMER'));
+        if (!in_array($boughtFrom, ['CUSTOMER', 'VENDOR'], true)) {
+            $boughtFrom = 'CUSTOMER';
+        }
+        $sellerPartyId     = (int)($_POST['seller_party_id'] ?? 0);
+        $reuseSavedKyc     = isset($_POST['reuse_saved_kyc']) && (string)$_POST['reuse_saved_kyc'] === '1';
+
         $productId         = (int)($_POST['product_id'] ?? 0);
         $imei1             = trim($_POST['imei_1'] ?? '');
         $imei2             = trim($_POST['imei_2'] ?? '');
@@ -451,13 +484,37 @@ class PhoneController
         $deviceCondition   = trim($_POST['device_condition'] ?? '');
         $sellerName        = trim($_POST['seller_name'] ?? '');
         $sellerPhone       = trim($_POST['seller_phone'] ?? '');
-        $sellerIdType      = strtoupper(trim($_POST['seller_id_type'] ?? 'AADHAAR'));
+        $sellerIdTypeRaw   = strtoupper(trim($_POST['seller_id_type'] ?? 'AADHAAR'));
+        $sellerIdType      = $sellerIdTypeRaw !== '' ? $sellerIdTypeRaw : 'AADHAAR';
         $rawIdNumber       = trim($_POST['seller_id_number'] ?? '');
         $purchaseDate      = trim($_POST['purchase_date'] ?? date('Y-m-d'));
         $purchaseCostRaw   = trim($_POST['purchase_cost'] ?? '');
         $expectedSalePrice = isset($_POST['expected_sale_price']) && $_POST['expected_sale_price'] !== '' ? trim($_POST['expected_sale_price']) : null;
 
+        $paymentOption     = strtoupper(trim($_POST['payment_option'] ?? 'PAID_NOW'));
+        if (!in_array($paymentOption, ['PAID_NOW', 'PAY_LATER'], true)) {
+            $paymentOption = 'PAID_NOW';
+        }
+        $paidAmountRaw     = trim((string)($_POST['paid_amount'] ?? ''));
+        $paymentMode       = strtoupper(trim($_POST['payment_mode'] ?? 'CASH'));
+        if (!in_array($paymentMode, ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER'], true)) {
+            $paymentMode = 'CASH';
+        }
+        $transactionRef    = trim((string)($_POST['transaction_ref'] ?? ''));
+
         $errors = [];
+
+        $selectedParty = $sellerPartyId > 0 ? Party::findById($sellerPartyId) : null;
+        if ($sellerPartyId > 0 && !$selectedParty) {
+            $errors[] = 'Selected seller party was not found.';
+        } elseif ($selectedParty) {
+            if ($sellerName === '') {
+                $sellerName = $selectedParty['display_name'];
+            }
+            if ($sellerPhone === '') {
+                $sellerPhone = (string)($selectedParty['phone'] ?? '');
+            }
+        }
 
         // Validate product
         $product = Database::fetchOne("
@@ -498,32 +555,76 @@ class PhoneController
             $errors[] = 'Seller full name is required (up to 100 characters).';
         }
 
-        if (!Security::validatePhone($sellerPhone)) {
+        if ($sellerPhone !== '') {
+            if (!Security::validatePhone($sellerPhone)) {
+                $errors[] = 'Valid seller contact phone number (10 to 15 digits) is required.';
+            }
+        } elseif (!$selectedParty) {
             $errors[] = 'Valid seller contact phone number (10 to 15 digits) is required.';
         }
 
-        // Validate Seller ID / Aadhaar
-        $cleanIdDigits = preg_replace('/[^0-9]/', '', $rawIdNumber);
+        // Determine dynamic KYC requirement:
+        // Mandatory when seller party has NO business_name (walk-in / individual) OR when kyc_required_for_vendors = '1'
+        $partyForKycCheck = $selectedParty ?: ($sellerPhone !== '' ? Party::findByPhone($sellerPhone) : null);
+        $hasBusinessName = $partyForKycCheck && trim((string)($partyForKycCheck['business_name'] ?? '')) !== '';
+        $kycRequiredForVendors = Settings::get('kyc_required_for_vendors', '0') === '1';
+        $kycMandatory = !$hasBusinessName || $kycRequiredForVendors;
+
+        // Validate Seller ID / Aadhaar (or reuse encrypted KYC from saved party)
         $aadhaarLast4 = null;
         $aadhaarHash = null;
         $aadhaarEncrypted = null;
         $idNumberMasked = null;
+        $reusedFrontPath = null;
+        $reusedBackPath = null;
 
-        if ($sellerIdType === 'AADHAAR') {
-            if (strlen($cleanIdDigits) !== 12) {
-                $errors[] = 'Aadhaar number must contain exactly 12 numeric digits.';
+        if ($reuseSavedKyc && $selectedParty) {
+            $savedKyc = Database::fetchOne("
+                SELECT seller_id_type, seller_aadhaar_last4, seller_aadhaar_hash,
+                       seller_aadhaar_encrypted, seller_id_number_masked,
+                       seller_aadhaar_front_path, seller_aadhaar_back_path
+                FROM phones
+                WHERE seller_party_id = :pid
+                  AND (seller_aadhaar_encrypted IS NOT NULL OR seller_id_number_masked IS NOT NULL)
+                ORDER BY id DESC
+                LIMIT 1
+            ", [':pid' => (int)$selectedParty['id']]);
+
+            if ($savedKyc) {
+                $sellerIdType     = $savedKyc['seller_id_type'] ?: 'AADHAAR';
+                $aadhaarLast4     = $savedKyc['seller_aadhaar_last4'];
+                $aadhaarHash      = $savedKyc['seller_aadhaar_hash'];
+                $aadhaarEncrypted = $savedKyc['seller_aadhaar_encrypted'];
+                $idNumberMasked   = $savedKyc['seller_id_number_masked'];
+                $reusedFrontPath  = $savedKyc['seller_aadhaar_front_path'] ?? null;
+                $reusedBackPath   = $savedKyc['seller_aadhaar_back_path'] ?? null;
+            } elseif ($kycMandatory) {
+                $errors[] = 'No saved KYC record found for this seller. Please enter their ID number.';
             } else {
-                $aadhaarLast4 = substr($cleanIdDigits, -4);
-                $aadhaarHash = Security::hashAadhaar($cleanIdDigits);
-                $aadhaarEncrypted = Security::encryptAadhaar($cleanIdDigits);
-                $idNumberMasked = Security::maskAadhaar($cleanIdDigits);
+                $sellerIdType = null;
             }
-        } else {
-            if ($rawIdNumber === '') {
-                $errors[] = 'Seller identification document number is required.';
+        } elseif ($rawIdNumber !== '') {
+            $cleanIdDigits = preg_replace('/[^0-9]/', '', $rawIdNumber);
+            if ($sellerIdType === 'AADHAAR') {
+                if (strlen($cleanIdDigits) !== 12) {
+                    $errors[] = 'Aadhaar number must contain exactly 12 numeric digits.';
+                } else {
+                    $aadhaarLast4 = substr($cleanIdDigits, -4);
+                    $aadhaarHash = Security::hashAadhaar($cleanIdDigits);
+                    $aadhaarEncrypted = Security::encryptAadhaar($cleanIdDigits);
+                    $idNumberMasked = Security::maskAadhaar($cleanIdDigits);
+                }
             } else {
                 $idNumberMasked = Security::maskAadhaar($rawIdNumber);
             }
+        } elseif ($kycMandatory) {
+            if ($sellerIdType === 'AADHAAR') {
+                $errors[] = 'Aadhaar number must contain exactly 12 numeric digits.';
+            } else {
+                $errors[] = 'Seller identification document number is required.';
+            }
+        } else {
+            $sellerIdType = null;
         }
 
         // Validate purchase date
@@ -531,11 +632,27 @@ class PhoneController
             $errors[] = 'Purchase date must be in YYYY-MM-DD format.';
         }
 
-        // Validate financial cost
+        // Validate financial cost & payment
+        $purchaseCost = '0.00';
+        $paidAmount = '0.00';
         if (!is_numeric($purchaseCostRaw) || (float)$purchaseCostRaw < 0) {
             $errors[] = 'Purchase cost must be a non-negative decimal amount.';
         } else {
-            $purchaseCost = Financial::format((string)(float)$purchaseCostRaw);
+            $purchaseCost = Financial::toDecimal((float)$purchaseCostRaw);
+            if ($paymentOption === 'PAY_LATER') {
+                $paidAmount = '0.00';
+            } else {
+                if ($paidAmountRaw === '') {
+                    $paidAmount = $purchaseCost;
+                } elseif (!is_numeric($paidAmountRaw) || (float)$paidAmountRaw < 0) {
+                    $errors[] = 'Paid amount must be a non-negative decimal amount.';
+                } else {
+                    $paidAmount = Financial::toDecimal((float)$paidAmountRaw);
+                    if (bccomp($paidAmount, $purchaseCost, 2) > 0) {
+                        $errors[] = 'Paid amount cannot exceed buyback price.';
+                    }
+                }
+            }
         }
 
         // Validate expected sale price
@@ -544,13 +661,19 @@ class PhoneController
             if (!is_numeric($expectedSalePrice) || (float)$expectedSalePrice < 0) {
                 $errors[] = 'Expected sale price cannot be negative.';
             } else {
-                $formattedExpectedSale = Financial::format((string)(float)$expectedSalePrice);
+                $formattedExpectedSale = Financial::toDecimal((float)$expectedSalePrice);
             }
         }
 
-        // Handle optional Aadhaar Front & Back Photo uploads
+        // Handle optional Aadhaar Front & Back Photo uploads (or preserve reused paths)
         $frontPhotoPath = $this->saveKycPhoto('aadhaar_front_photo', 'front', $errors);
         $backPhotoPath  = $this->saveKycPhoto('aadhaar_back_photo', 'back', $errors);
+        if ($frontPhotoPath === null && $reusedFrontPath !== null) {
+            $frontPhotoPath = $reusedFrontPath;
+        }
+        if ($backPhotoPath === null && $reusedBackPath !== null) {
+            $backPhotoPath = $reusedBackPath;
+        }
 
         // Check IMEI existence & handling for second-hand phone
         $existingDevice = null;
@@ -588,10 +711,26 @@ class PhoneController
                 WHERE item_type = 'SERIALIZED_PHONE' AND is_active = 1 
                 ORDER BY brand ASC, model_name ASC
             ");
+            $parties = Database::fetchAll("
+                SELECT pt.id, pt.display_name, pt.business_name, pt.phone, pt.is_customer, pt.is_supplier,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM phones ph
+                           WHERE ph.seller_party_id = pt.id
+                             AND (ph.seller_aadhaar_encrypted IS NOT NULL OR ph.seller_id_number_masked IS NOT NULL)
+                       ) THEN 1 ELSE 0 END AS has_saved_kyc
+                FROM parties pt
+                WHERE pt.is_active = 1
+                ORDER BY pt.display_name ASC
+            ");
             View::render('phones/create_used', [
-                'pageTitle'   => 'Second-Hand Mobile Intake',
-                'products'    => $products,
-                'formData'    => [
+                'pageTitle'             => 'Second-Hand Mobile Intake',
+                'products'              => $products,
+                'parties'               => $parties,
+                'kycRequiredForVendors' => $kycRequiredForVendors,
+                'formData'              => [
+                    'bought_from'         => $boughtFrom,
+                    'seller_party_id'     => $sellerPartyId > 0 ? $sellerPartyId : '',
+                    'reuse_saved_kyc'     => $reuseSavedKyc ? '1' : '0',
                     'product_id'          => $productId,
                     'imei_1'              => $imei1,
                     'imei_2'              => $imei2,
@@ -602,13 +741,17 @@ class PhoneController
                     'device_condition'    => $deviceCondition,
                     'seller_name'         => $sellerName,
                     'seller_phone'        => $sellerPhone,
-                    'seller_id_type'      => $sellerIdType,
+                    'seller_id_type'      => $sellerIdType ?? 'AADHAAR',
                     'seller_id_number'    => '', // NEVER retain plaintext Aadhaar in view
                     'purchase_date'       => $purchaseDate,
                     'purchase_cost'       => $purchaseCostRaw,
                     'expected_sale_price' => $expectedSalePrice,
+                    'payment_option'      => $paymentOption,
+                    'paid_amount'         => $paidAmountRaw,
+                    'payment_mode'        => $paymentMode,
+                    'transaction_ref'     => $transactionRef,
                 ],
-                'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
+                'canViewCost'           => Authorization::hasPermission('view_purchase_costs'),
             ], 'main');
             return;
         }
@@ -618,12 +761,88 @@ class PhoneController
         // Perform atomic second-hand intake transaction
         try {
             $phoneId = Database::transaction(function() use (
-                $product, $productId, $existingDevice, $imei1, $imei2,
+                $boughtFrom, $selectedParty, $product, $productId, $existingDevice, $imei1, $imei2,
                 $serialNumber, $ram, $storage, $color, $deviceCondition,
                 $sellerName, $sellerPhone, $sellerIdType, $aadhaarLast4,
                 $aadhaarHash, $aadhaarEncrypted, $idNumberMasked,
-                $purchaseDate, $purchaseCost, $formattedExpectedSale, $operatorId
+                $frontPhotoPath, $backPhotoPath,
+                $purchaseDate, $purchaseCost, $paidAmount, $paymentMode, $transactionRef,
+                $formattedExpectedSale, $operatorId
             ) {
+                // 0. Resolve or create Seller Party and mark supplier role
+                if ($selectedParty) {
+                    $resolvedPartyId = (int)$selectedParty['id'];
+                    Party::touchRole($resolvedPartyId, 'supplier');
+                } else {
+                    $resolvedPartyId = Party::findOrCreate([
+                        'display_name' => $sellerName,
+                        'phone'        => $sellerPhone,
+                        'is_customer'  => 1,
+                        'is_supplier'  => 1,
+                    ]);
+                }
+
+                // 0b. Create linked Purchase Header & Item for unified payable / cashflow tracking
+                $acquisitionSource = ($boughtFrom === 'VENDOR') ? 'VENDOR_PURCHASE' : 'CUSTOMER_BUYBACK';
+                $dueAmount = Financial::subtract($purchaseCost, $paidAmount);
+                $paymentStatus = 'UNPAID';
+                if (bccomp($purchaseCost, '0.00', 2) === 0 || bccomp($paidAmount, $purchaseCost, 2) >= 0) {
+                    $paymentStatus = 'PAID';
+                } elseif ((float)$paidAmount > 0) {
+                    $paymentStatus = 'PARTIAL';
+                }
+
+                $purchaseNumber = 'PUR-' . date('Ymd', strtotime($purchaseDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+                $purchaseNote = ($boughtFrom === 'VENDOR' ? 'Used phone purchase from vendor: ' : 'Used phone buyback: ')
+                    . "{$product['brand']} {$product['model_name']} (IMEI: {$imei1})";
+
+                Database::execute("
+                    INSERT INTO purchases (
+                        purchase_number, vendor_id, purchase_date, vendor_invoice_no,
+                        total_amount, paid_amount, due_amount, payment_status,
+                        notes, created_by, created_at, updated_at
+                    ) VALUES (
+                        :pnum, :vid, :pdate, NULL,
+                        :tot, :paid, :due, :pstatus,
+                        :notes, :cby, NOW(), NOW()
+                    )
+                ", [
+                    ':pnum'    => $purchaseNumber,
+                    ':vid'     => $resolvedPartyId,
+                    ':pdate'   => $purchaseDate,
+                    ':tot'     => $purchaseCost,
+                    ':paid'    => $paidAmount,
+                    ':due'     => $dueAmount,
+                    ':pstatus' => $paymentStatus,
+                    ':notes'   => $purchaseNote,
+                    ':cby'     => $operatorId,
+                ]);
+
+                $newPurchaseId = (int)Database::lastInsertId();
+                if ($newPurchaseId === 0) {
+                    $newPurchaseId = (int)Database::fetchColumn("SELECT id FROM purchases WHERE purchase_number = :pnum", [':pnum' => $purchaseNumber]);
+                }
+
+                Database::execute("
+                    INSERT INTO purchase_items (
+                        purchase_id, product_id, item_type, quantity,
+                        unit_cost, subtotal_cost, created_at
+                    ) VALUES (
+                        :pid, :prod_id, 'SERIALIZED_PHONE', 1,
+                        :ucost, :scost, NOW()
+                    )
+                ", [
+                    ':pid'     => $newPurchaseId,
+                    ':prod_id' => $productId,
+                    ':ucost'   => $purchaseCost,
+                    ':scost'   => $purchaseCost,
+                ]);
+
+                $purchaseItemId = (int)Database::lastInsertId();
+                if ($purchaseItemId === 0) {
+                    $purchaseItemId = (int)Database::fetchColumn("SELECT MAX(id) FROM purchase_items WHERE purchase_id = :pid", [':pid' => $newPurchaseId]);
+                }
+
                 // 1. Resolve or create physical device record
                 if ($existingDevice) {
                     $deviceId = (int)$existingDevice['id'];
@@ -658,16 +877,23 @@ class PhoneController
                 // 2. Insert new commercial phone episode
                 $hasKycPhotoCols = false;
                 try {
-                    $pCols = Database::fetchAll("DESCRIBE phones");
-                    $hasKycPhotoCols = in_array('seller_aadhaar_front_path', array_column($pCols, 'Field'), true);
+                    if (Database::isSqlite()) {
+                        $pCols = Database::fetchAll("PRAGMA table_info(phones)");
+                        $hasKycPhotoCols = in_array('seller_aadhaar_front_path', array_column($pCols, 'name'), true);
+                    } else {
+                        $pCols = Database::fetchAll("DESCRIBE phones");
+                        $hasKycPhotoCols = in_array('seller_aadhaar_front_path', array_column($pCols, 'Field'), true);
+                    }
                 } catch (\Throwable) {}
+
+                $vendorIdForPhone = ($boughtFrom === 'VENDOR') ? $resolvedPartyId : null;
 
                 if ($hasKycPhotoCols) {
                     Database::execute("
                         INSERT INTO phones (
                             device_id, product_id, phone_type, ram, storage, color,
-                            device_condition, status, acquisition_source,
-                            seller_name, seller_phone, seller_id_type,
+                            device_condition, status, acquisition_source, vendor_id, seller_party_id,
+                            purchase_item_id, seller_name, seller_phone, seller_id_type,
                             seller_aadhaar_last4, seller_aadhaar_hash, seller_aadhaar_encrypted,
                             seller_id_number_masked, seller_aadhaar_front_path, seller_aadhaar_back_path,
                             purchase_date, purchase_cost,
@@ -675,8 +901,8 @@ class PhoneController
                             expected_sale_price, created_by, created_at, updated_at
                         ) VALUES (
                             :dev_id, :prod_id, 'SECOND_HAND', :ram, :storage, :color,
-                            :cond, 'IN_STOCK', 'CUSTOMER_BUYBACK',
-                            :sname, :sphone, :sid_type,
+                            :cond, 'IN_STOCK', :acq_src, :vid, :spid,
+                            :pi_id, :sname, :sphone, :sid_type,
                             :slast4, :shash, :senc,
                             :smasked, :fpath, :bpath,
                             :pdate, :pcost,
@@ -690,8 +916,12 @@ class PhoneController
                         ':storage'       => $storage !== '' ? $storage : null,
                         ':color'         => $color !== '' ? $color : null,
                         ':cond'          => $deviceCondition,
+                        ':acq_src'       => $acquisitionSource,
+                        ':vid'           => $vendorIdForPhone,
+                        ':spid'          => $resolvedPartyId,
+                        ':pi_id'         => $purchaseItemId,
                         ':sname'         => $sellerName,
-                        ':sphone'        => $sellerPhone,
+                        ':sphone'        => $sellerPhone !== '' ? $sellerPhone : null,
                         ':sid_type'      => $sellerIdType,
                         ':slast4'        => $aadhaarLast4,
                         ':shash'         => $aadhaarHash,
@@ -709,16 +939,16 @@ class PhoneController
                     Database::execute("
                         INSERT INTO phones (
                             device_id, product_id, phone_type, ram, storage, color,
-                            device_condition, status, acquisition_source,
-                            seller_name, seller_phone, seller_id_type,
+                            device_condition, status, acquisition_source, vendor_id, seller_party_id,
+                            purchase_item_id, seller_name, seller_phone, seller_id_type,
                             seller_aadhaar_last4, seller_aadhaar_hash, seller_aadhaar_encrypted,
                             seller_id_number_masked, purchase_date, purchase_cost,
                             repair_cost, other_cost, total_cost_basis,
                             expected_sale_price, created_by, created_at, updated_at
                         ) VALUES (
                             :dev_id, :prod_id, 'SECOND_HAND', :ram, :storage, :color,
-                            :cond, 'IN_STOCK', 'CUSTOMER_BUYBACK',
-                            :sname, :sphone, :sid_type,
+                            :cond, 'IN_STOCK', :acq_src, :vid, :spid,
+                            :pi_id, :sname, :sphone, :sid_type,
                             :slast4, :shash, :senc,
                             :smasked, :pdate, :pcost,
                             0.00, 0.00, :tcost,
@@ -731,8 +961,12 @@ class PhoneController
                         ':storage'       => $storage !== '' ? $storage : null,
                         ':color'         => $color !== '' ? $color : null,
                         ':cond'          => $deviceCondition,
+                        ':acq_src'       => $acquisitionSource,
+                        ':vid'           => $vendorIdForPhone,
+                        ':spid'          => $resolvedPartyId,
+                        ':pi_id'         => $purchaseItemId,
                         ':sname'         => $sellerName,
-                        ':sphone'        => $sellerPhone,
+                        ':sphone'        => $sellerPhone !== '' ? $sellerPhone : null,
                         ':sid_type'      => $sellerIdType,
                         ':slast4'        => $aadhaarLast4,
                         ':shash'         => $aadhaarHash,
@@ -761,6 +995,47 @@ class PhoneController
                     ':did' => $deviceId,
                 ]);
 
+                // 3b. Record payment row if paid_amount > 0
+                if ((float)$paidAmount > 0) {
+                    $paymentNumber = 'PAY-' . date('Ymd', strtotime($purchaseDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+                    Database::execute("
+                        INSERT INTO payments (
+                            payment_number, transaction_type, reference_table,
+                            reference_id, vendor_id, payment_date, amount,
+                            payment_mode, transaction_ref, notes, received_by, created_at
+                        ) VALUES (
+                            :pnum, 'PURCHASE_PAYMENT', 'purchases',
+                            :ref_id, :vid, :pdate, :amt,
+                            :pmode, :txref, :notes, :rcv_by, NOW()
+                        )
+                    ", [
+                        ':pnum'   => $paymentNumber,
+                        ':ref_id' => $newPurchaseId,
+                        ':vid'    => $resolvedPartyId,
+                        ':pdate'  => $purchaseDate,
+                        ':amt'    => $paidAmount,
+                        ':pmode'  => $paymentMode,
+                        ':txref'  => $transactionRef !== '' ? $transactionRef : null,
+                        ':notes'  => "Used phone intake payment [{$purchaseNumber}]",
+                        ':rcv_by' => $operatorId,
+                    ]);
+
+                    $paymentId = (int)Database::lastInsertId();
+                    AuditLogger::log(
+                        'PURCHASE_PAYMENT_RECORDED',
+                        'payments',
+                        $paymentId,
+                        null,
+                        [
+                            'purchase_id' => $newPurchaseId,
+                            'phone_id'    => $newPhoneId,
+                            'amount'      => $paidAmount,
+                            'mode'        => $paymentMode,
+                        ],
+                        "Recorded used phone buyback payment of ₹{$paidAmount} for {$purchaseNumber}"
+                    );
+                }
+
                 // 4. Audit Log (Plaintext Aadhaar is strictly excluded)
                 AuditLogger::log(
                     'USED_PHONE_INTAKE',
@@ -768,19 +1043,22 @@ class PhoneController
                     $newPhoneId,
                     null,
                     [
-                        'device_id'       => $deviceId,
-                        'product_id'      => $productId,
-                        'brand'           => $product['brand'],
-                        'model_name'      => $product['model_name'],
-                        'imei_1'          => $imei1,
-                        'imei_2'          => $imei2,
-                        'phone_type'      => 'SECOND_HAND',
-                        'seller_name'     => $sellerName,
-                        'seller_phone'    => $sellerPhone,
-                        'seller_id_type'  => $sellerIdType,
-                        'seller_id_masked'=> $idNumberMasked,
+                        'device_id'          => $deviceId,
+                        'product_id'         => $productId,
+                        'brand'              => $product['brand'],
+                        'model_name'         => $product['model_name'],
+                        'imei_1'             => $imei1,
+                        'imei_2'             => $imei2,
+                        'phone_type'         => 'SECOND_HAND',
+                        'acquisition_source' => $acquisitionSource,
+                        'seller_party_id'    => $resolvedPartyId,
+                        'purchase_id'        => $newPurchaseId,
+                        'seller_name'        => $sellerName,
+                        'seller_phone'       => $sellerPhone,
+                        'seller_id_type'     => $sellerIdType,
+                        'seller_id_masked'   => $idNumberMasked,
                     ],
-                    "Intake second-hand mobile from walk-in seller {$sellerName}: {$product['brand']} {$product['model_name']} (IMEI: {$imei1})"
+                    "Intake second-hand mobile from {$boughtFrom} {$sellerName}: {$product['brand']} {$product['model_name']} (IMEI: {$imei1})"
                 );
 
                 return $newPhoneId;
@@ -807,12 +1085,17 @@ class PhoneController
                    d.imei_1, d.imei_2, d.serial_number, d.brand, d.model_name,
                    d.active_phone_id,
                    p.sku, c.name AS category_name,
-                   u.username AS operator_username, u.full_name AS operator_name
+                   u.username AS operator_username, u.full_name AS operator_name,
+                   pt.id AS linked_party_id, pt.display_name AS linked_party_name, pt.business_name AS linked_party_business,
+                   pur.id AS linked_purchase_id, pur.purchase_number AS linked_purchase_number, pur.payment_status AS linked_purchase_status
             FROM phones ph
             JOIN devices d ON d.id = ph.device_id
             JOIN products p ON p.id = ph.product_id
             JOIN categories c ON c.id = p.category_id
             LEFT JOIN users u ON u.id = ph.created_by
+            LEFT JOIN parties pt ON pt.id = COALESCE(ph.seller_party_id, ph.vendor_id)
+            LEFT JOIN purchase_items pi ON pi.id = ph.purchase_item_id
+            LEFT JOIN purchases pur ON pur.id = pi.purchase_id
             WHERE ph.id = :id
         ", [':id' => $id]);
 

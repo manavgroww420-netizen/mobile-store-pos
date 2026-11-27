@@ -47,39 +47,94 @@ use AMH\Security;
                 </div>
             </div>
 
-            <!-- Walk-in Seller Identification Section -->
+            <!-- Seller Source Toggle & Identification Section -->
+            <?php
+                $boughtFromVal = $formData['bought_from'] ?? 'CUSTOMER';
+                $selectedPartyIdVal = (string)($formData['seller_party_id'] ?? '');
+                $kycVendorRequired = !empty($kycRequiredForVendors);
+            ?>
             <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius-md); padding: 18px; margin-bottom: 20px;">
-                <h3 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 12px; color: #92400e; display: flex; align-items: center; gap: 8px;">
-                    <span>&#128100;</span> Customer / Seller Identification Records
-                </h3>
-                <p style="font-size: 0.78rem; color: #78350f; margin-bottom: 14px;">
-                    Mandatory for regulatory compliance in Howrah. Full Aadhaar numbers are never stored in plaintext — they are encrypted using AES-256-GCM authenticated encryption and masked (XXXXXXXX1234).
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                    <h3 style="font-size: 0.95rem; font-weight: 700; margin: 0; color: #92400e; display: flex; align-items: center; gap: 8px;">
+                        <span>&#128100;</span> Seller Source &amp; Identification Records
+                    </h3>
+                    <div style="display: inline-flex; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; padding: 3px; gap: 4px;">
+                        <label style="cursor: pointer; padding: 4px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 700; margin: 0;" id="toggleCustomerLbl">
+                            <input type="radio" name="bought_from" value="CUSTOMER" <?= $boughtFromVal === 'CUSTOMER' ? 'checked' : '' ?> onchange="onBoughtFromChange()" style="margin-right: 4px;">
+                            Customer
+                        </label>
+                        <label style="cursor: pointer; padding: 4px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 700; margin: 0;" id="toggleVendorLbl">
+                            <input type="radio" name="bought_from" value="VENDOR" <?= $boughtFromVal === 'VENDOR' ? 'checked' : '' ?> onchange="onBoughtFromChange()" style="margin-right: 4px;">
+                            Vendor / Dealer
+                        </label>
+                    </div>
+                </div>
+                <p style="font-size: 0.78rem; color: #78350f; margin-bottom: 14px;" id="kycRuleNotice">
+                    Mandatory for walk-in customers. Full Aadhaar numbers are encrypted using AES-256-GCM and masked (XXXXXXXX1234).
                 </p>
+
+                <div style="margin-bottom: 14px;">
+                    <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem; color: #78350f;">
+                        Existing Saved Party / Vendor <span style="font-weight: 400;">(Optional — or enter new seller below)</span>
+                    </label>
+                    <select name="seller_party_id" id="seller_party_id" class="form-control" style="width: 100%;" onchange="onSellerPartyChange(this)">
+                        <option value="">-- New Walk-In / One-Time Seller --</option>
+                        <?php foreach ($parties ?? [] as $pt): ?>
+                            <?php
+                                $ptLabel = $pt['display_name'];
+                                if (!empty($pt['business_name']) && $pt['business_name'] !== $pt['display_name']) {
+                                    $ptLabel .= ' (' . $pt['business_name'] . ')';
+                                }
+                                if (!empty($pt['phone'])) {
+                                    $ptLabel .= ' — ' . $pt['phone'];
+                                }
+                            ?>
+                            <option value="<?= (int)$pt['id'] ?>"
+                                    data-name="<?= Security::e($pt['display_name']) ?>"
+                                    data-phone="<?= Security::e($pt['phone'] ?? '') ?>"
+                                    data-business="<?= Security::e($pt['business_name'] ?? '') ?>"
+                                    data-has-kyc="<?= (int)($pt['has_saved_kyc'] ?? 0) ?>"
+                                    data-is-supplier="<?= (int)($pt['is_supplier'] ?? 0) ?>"
+                                    <?= $selectedPartyIdVal === (string)$pt['id'] ? 'selected' : '' ?>>
+                                <?= Security::e($ptLabel) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div id="reuseKycBox" style="display: none; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 6px; padding: 10px 12px; margin-bottom: 14px;">
+                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 0.85rem; color: #065f46; margin: 0;">
+                        <input type="checkbox" name="reuse_saved_kyc" id="reuse_saved_kyc" value="1"
+                               <?= (($formData['reuse_saved_kyc'] ?? '0') === '1') ? 'checked' : '' ?>
+                               onchange="toggleReuseKyc()">
+                        <span>Reuse saved KYC / ID on file (encrypted Aadhaar &amp; photos copied securely)</span>
+                    </label>
+                </div>
 
                 <div class="grid grid-cols-2" style="gap: 16px; margin-bottom: 14px;">
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem; color: #78350f;">
                             Seller Full Name <span style="color: var(--danger);">*</span>
                         </label>
-                        <input type="text" name="seller_name" class="form-control" 
+                        <input type="text" name="seller_name" id="seller_name" class="form-control" 
                                value="<?= Security::e($formData['seller_name'] ?? '') ?>" 
-                               maxlength="100" required placeholder="Full legal name of customer" style="width: 100%;">
+                               maxlength="100" required placeholder="Full legal name of seller" style="width: 100%;">
                     </div>
 
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem; color: #78350f;">
-                            Seller Phone Number <span style="color: var(--danger);">*</span>
+                            Seller Phone Number <span id="sellerPhoneReq" style="color: var(--danger);">*</span>
                         </label>
-                        <input type="text" name="seller_phone" class="form-control" 
+                        <input type="text" name="seller_phone" id="seller_phone" class="form-control" 
                                value="<?= Security::e($formData['seller_phone'] ?? '') ?>" 
                                maxlength="15" required placeholder="10-digit mobile number" style="width: 100%;">
                     </div>
                 </div>
 
-                <div class="grid grid-cols-2" style="gap: 16px;">
+                <div class="grid grid-cols-2" style="gap: 16px;" id="kycInputsGrid">
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem; color: #78350f;">
-                            ID Document Type <span style="color: var(--danger);">*</span>
+                            ID Document Type <span class="kyc-req-star" style="color: var(--danger);">*</span>
                         </label>
                         <select name="seller_id_type" id="seller_id_type" class="form-control" style="width: 100%;" onchange="updateIdHelpText(this)">
                             <option value="AADHAAR" <?= (($formData['seller_id_type'] ?? 'AADHAAR') === 'AADHAAR') ? 'selected' : '' ?>>Aadhaar Card (12 Digits)</option>
@@ -92,7 +147,7 @@ use AMH\Security;
 
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem; color: #78350f;" id="idNumberLabel">
-                            Aadhaar Number (12 Digits) <span style="color: var(--danger);">*</span>
+                            Aadhaar Number (12 Digits) <span class="kyc-req-star" style="color: var(--danger);">*</span>
                         </label>
                         <input type="text" name="seller_id_number" id="seller_id_number" class="form-control" 
                                required placeholder="e.g. 1234 5678 9012" style="width: 100%; font-family: var(--font-mono);">
@@ -207,13 +262,14 @@ use AMH\Security;
 
                     <div>
                         <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.85rem;">
-                            Buyback Price Paid to Seller (₹) <span style="color: var(--danger);">*</span>
+                            Buyback Price Paid / Agreed (₹) <span style="color: var(--danger);">*</span>
                         </label>
-                        <input type="number" step="0.01" min="0" name="purchase_cost" class="form-control" 
+                        <input type="number" step="0.01" min="0" name="purchase_cost" id="purchase_cost" class="form-control" 
                                value="<?= Security::e($formData['purchase_cost'] ?? '') ?>" 
-                               required placeholder="0.00" style="width: 100%; font-weight: 700; font-family: var(--font-mono);">
+                               required placeholder="0.00" style="width: 100%; font-weight: 700; font-family: var(--font-mono);"
+                               oninput="syncUsedPaidAmount()">
                         <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">
-                            Cash/UPI paid to walk-in seller.
+                            Total agreed buyback price.
                         </div>
                     </div>
 
@@ -229,10 +285,52 @@ use AMH\Security;
                         </div>
                     </div>
                 </div>
+
+                <!-- Payment Settlement Options -->
+                <?php
+                    $payOpt = $formData['payment_option'] ?? 'PAID_NOW';
+                    $payMode = $formData['payment_mode'] ?? 'CASH';
+                ?>
+                <div style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border-color);">
+                    <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px;">
+                        <span style="font-weight: 700; font-size: 0.85rem; color: var(--text-main);">Payment Status:</span>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; font-size: 0.85rem; margin: 0;">
+                            <input type="radio" name="payment_option" value="PAID_NOW" <?= $payOpt === 'PAID_NOW' ? 'checked' : '' ?> onchange="onPaymentOptionChange()">
+                            Paid Now (Instant Settlement)
+                        </label>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; font-size: 0.85rem; margin: 0;">
+                            <input type="radio" name="payment_option" value="PAY_LATER" <?= $payOpt === 'PAY_LATER' ? 'checked' : '' ?> onchange="onPaymentOptionChange()">
+                            Pay Later (Add to Vendor / Party Payable)
+                        </label>
+                    </div>
+                    <div class="grid grid-cols-3" style="gap: 12px;" id="paymentDetailsGrid">
+                        <div>
+                            <label style="display: block; font-weight: 600; margin-bottom: 4px; font-size: 0.82rem;">Amount Paid Now (₹)</label>
+                            <input type="number" step="0.01" min="0" name="paid_amount" id="paid_amount" class="form-control"
+                                   value="<?= Security::e($formData['paid_amount'] ?? '') ?>"
+                                   placeholder="Full buyback price" style="width: 100%; font-family: var(--font-mono);">
+                        </div>
+                        <div>
+                            <label style="display: block; font-weight: 600; margin-bottom: 4px; font-size: 0.82rem;">Payment Mode</label>
+                            <select name="payment_mode" id="payment_mode" class="form-control" style="width: 100%;">
+                                <option value="CASH" <?= $payMode === 'CASH' ? 'selected' : '' ?>>Cash Drawer</option>
+                                <option value="UPI" <?= $payMode === 'UPI' ? 'selected' : '' ?>>UPI / QR</option>
+                                <option value="BANK_TRANSFER" <?= $payMode === 'BANK_TRANSFER' ? 'selected' : '' ?>>Bank Transfer / IMPS</option>
+                                <option value="CARD" <?= $payMode === 'CARD' ? 'selected' : '' ?>>Card</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display: block; font-weight: 600; margin-bottom: 4px; font-size: 0.82rem;">Reference / UTR (Optional)</label>
+                            <input type="text" name="transaction_ref" id="transaction_ref" class="form-control"
+                                   value="<?= Security::e($formData['transaction_ref'] ?? '') ?>"
+                                   placeholder="UPI / Cheque / Ref #" style="width: 100%;">
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- Aadhaar Card Front & Back Photo KYC -->
-            <div style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 18px; margin-bottom: 24px;">
+            <div id="kycPhotoSection" style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 18px; margin-bottom: 24px;">
                 <h3 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 12px; color: var(--text-main);">
                     <span>&#128247;</span> Aadhaar / ID Card Photo Upload (Front &amp; Back)
                 </h3>
@@ -326,11 +424,115 @@ function updateIdHelpText(selectEl) {
     }
 }
 
+const KYC_REQUIRED_FOR_VENDORS = <?= $kycVendorRequired ? 'true' : 'false' ?>;
+
+function refreshKycRequirementUI() {
+    const partySel = document.getElementById('seller_party_id');
+    const opt = partySel && partySel.selectedIndex >= 0 ? partySel.options[partySel.selectedIndex] : null;
+    const hasBusiness = opt && opt.value && (opt.getAttribute('data-business') || '').trim() !== '';
+    const hasSavedKyc = opt && opt.value && opt.getAttribute('data-has-kyc') === '1';
+
+    const reuseBox = document.getElementById('reuseKycBox');
+    const reuseChk = document.getElementById('reuse_saved_kyc');
+    if (reuseBox && reuseChk) {
+        reuseBox.style.display = hasSavedKyc ? 'block' : 'none';
+        if (!hasSavedKyc) reuseChk.checked = false;
+    }
+
+    const kycMandatory = !hasBusiness || KYC_REQUIRED_FOR_VENDORS;
+    const reusing = reuseChk && reuseChk.checked;
+    const idInput = document.getElementById('seller_id_number');
+    const kycGrid = document.getElementById('kycInputsGrid');
+    const photoSec = document.getElementById('kycPhotoSection');
+    const notice = document.getElementById('kycRuleNotice');
+
+    document.querySelectorAll('.kyc-req-star').forEach(el => {
+        el.style.display = (kycMandatory && !reusing) ? 'inline' : 'none';
+    });
+
+    if (idInput) {
+        idInput.required = (kycMandatory && !reusing);
+    }
+    if (kycGrid) {
+        kycGrid.style.opacity = reusing ? '0.5' : '1';
+    }
+    if (photoSec) {
+        photoSec.style.opacity = reusing ? '0.6' : '1';
+    }
+    if (notice) {
+        if (reusing) {
+            notice.textContent = 'Using saved encrypted KYC & photos on file for this seller.';
+        } else if (!kycMandatory) {
+            notice.textContent = 'KYC is optional for registered vendors/dealers (setting: Vendor KYC Optional).';
+        } else {
+            notice.textContent = 'Mandatory for walk-in customers. Full Aadhaar numbers are encrypted using AES-256-GCM and masked (XXXXXXXX1234).';
+        }
+    }
+}
+
+function onBoughtFromChange() {
+    const boughtFrom = document.querySelector('input[name="bought_from"]:checked')?.value || 'CUSTOMER';
+    const custLbl = document.getElementById('toggleCustomerLbl');
+    const vendLbl = document.getElementById('toggleVendorLbl');
+    if (custLbl && vendLbl) {
+        custLbl.style.background = boughtFrom === 'CUSTOMER' ? '#ffffff' : 'transparent';
+        vendLbl.style.background = boughtFrom === 'VENDOR' ? '#ffffff' : 'transparent';
+    }
+    refreshKycRequirementUI();
+}
+
+function onSellerPartyChange(sel) {
+    const opt = sel.options[sel.selectedIndex];
+    const nameEl = document.getElementById('seller_name');
+    const phoneEl = document.getElementById('seller_phone');
+    if (opt && opt.value) {
+        if (nameEl) nameEl.value = opt.getAttribute('data-name') || '';
+        if (phoneEl) phoneEl.value = opt.getAttribute('data-phone') || '';
+        const hasBusiness = (opt.getAttribute('data-business') || '').trim() !== '';
+        const targetRadio = document.querySelector(`input[name="bought_from"][value="${hasBusiness ? 'VENDOR' : 'CUSTOMER'}"]`);
+        if (targetRadio) targetRadio.checked = true;
+    }
+    onBoughtFromChange();
+}
+
+function toggleReuseKyc() {
+    refreshKycRequirementUI();
+}
+
+function onPaymentOptionChange() {
+    const opt = document.querySelector('input[name="payment_option"]:checked')?.value || 'PAID_NOW';
+    const grid = document.getElementById('paymentDetailsGrid');
+    const paidEl = document.getElementById('paid_amount');
+    if (grid) {
+        grid.style.display = (opt === 'PAY_LATER') ? 'none' : 'grid';
+    }
+    if (paidEl && opt === 'PAY_LATER') {
+        paidEl.value = '0.00';
+    } else if (paidEl && opt === 'PAID_NOW' && !paidEl.value) {
+        syncUsedPaidAmount();
+    }
+}
+
+function syncUsedPaidAmount() {
+    const opt = document.querySelector('input[name="payment_option"]:checked')?.value || 'PAID_NOW';
+    const costEl = document.getElementById('purchase_cost');
+    const paidEl = document.getElementById('paid_amount');
+    if (opt === 'PAID_NOW' && costEl && paidEl && (!paidEl.dataset.edited || paidEl.value === '')) {
+        paidEl.value = costEl.value;
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const im1 = document.getElementById('imei_1');
     const im2 = document.getElementById('imei_2');
     if (im1 && im1.value) validateImeiInput(im1, 'imei1_status');
     if (im2 && im2.value) validateImeiInput(im2, 'imei2_status');
+    const paidEl = document.getElementById('paid_amount');
+    if (paidEl) {
+        paidEl.addEventListener('input', () => { paidEl.dataset.edited = '1'; });
+    }
+    onBoughtFromChange();
+    onPaymentOptionChange();
 });
 
 function previewKyc(input, imgId) {
