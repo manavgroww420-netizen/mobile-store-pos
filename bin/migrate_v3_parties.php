@@ -500,7 +500,7 @@ class PartyMigrator
             $stmt->execute([':t' => $table]);
             return (bool)$stmt->fetchColumn();
         }
-        $stmt = $this->pdo->prepare("SHOW TABLES LIKE :t");
+        $stmt = $this->pdo->prepare("SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t LIMIT 1");
         $stmt->execute([':t' => $table]);
         return (bool)$stmt->fetchColumn();
     }
@@ -516,8 +516,8 @@ class PartyMigrator
             }
             return false;
         }
-        $stmt = $this->pdo->prepare("SHOW COLUMNS FROM `{$table}` LIKE :c");
-        $stmt->execute([':c' => $column]);
+        $stmt = $this->pdo->prepare("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t AND COLUMN_NAME = :c LIMIT 1");
+        $stmt->execute([':t' => $table, ':c' => $column]);
         return (bool)$stmt->fetchColumn();
     }
 }
