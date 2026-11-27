@@ -200,12 +200,17 @@ class ExecutiveDashboardAndHardeningTest
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
-            CREATE TABLE vendors (
+            CREATE TABLE parties (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                business_name TEXT NULL,
                 contact_person TEXT NULL,
-                phone TEXT NOT NULL,
+                phone TEXT NULL,
+                phone_key TEXT UNIQUE NULL,
                 address TEXT NULL,
+                is_customer INTEGER NOT NULL DEFAULT 1,
+                is_supplier INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
                 opening_balance REAL NOT NULL DEFAULT 0.00,
                 current_balance REAL NOT NULL DEFAULT 0.00,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -248,6 +253,7 @@ class ExecutiveDashboardAndHardeningTest
             CREATE TABLE sales (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 sale_number TEXT UNIQUE NOT NULL,
+                party_id INTEGER NULL,
                 customer_name TEXT NULL,
                 customer_phone TEXT NULL,
                 sale_date TEXT NOT NULL,
@@ -364,11 +370,11 @@ class ExecutiveDashboardAndHardeningTest
             (6, 0, 15);
         ");
 
-        // Seed vendors
+        // Seed parties (suppliers)
         $this->sqlite->exec("
-            INSERT INTO vendors (id, business_name, contact_person, phone, opening_balance, current_balance) VALUES
-            (1, 'Supreme Telecom Howrah', 'Rajesh Gupta', '9830012345', 0.00, 35000.00),
-            (2, 'Kolkata Mobile Distributors', 'Amit Sen', '9831122334', 0.00, 12000.00);
+            INSERT INTO parties (id, display_name, business_name, contact_person, phone, phone_key, is_customer, is_supplier, opening_balance, current_balance) VALUES
+            (1, 'Supreme Telecom Howrah', 'Supreme Telecom Howrah', 'Rajesh Gupta', '9830012345', '9830012345', 0, 1, 0.00, 35000.00),
+            (2, 'Kolkata Mobile Distributors', 'Kolkata Mobile Distributors', 'Amit Sen', '9831122334', '9831122334', 0, 1, 0.00, 12000.00);
         ");
 
         // Seed Phones (including aged phone > 30 days)
@@ -696,7 +702,7 @@ class ExecutiveDashboardAndHardeningTest
     private function testConsolidatedSupplierPayablesCalculation(): void
     {
         // Vendor 1: 35,000 + Vendor 2: 12,000 = 47,000.00
-        $payables = (float)Database::fetchColumn("SELECT COALESCE(SUM(current_balance), 0.00) FROM vendors WHERE current_balance > 0");
+        $payables = (float)Database::fetchColumn("SELECT COALESCE(SUM(current_balance), 0.00) FROM parties WHERE current_balance > 0");
 
         $this->assert(
             $payables === 47000.00,

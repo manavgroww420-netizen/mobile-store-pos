@@ -6,6 +6,7 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
 use AMH\Financial;
 use AMH\AuditLogger;
@@ -39,12 +40,13 @@ class LedgerController
         $agingFilter = strtoupper(trim($_GET['aging'] ?? 'ALL')); // ALL, 0-30, 31-60, 60+
         $minDue = (float)($_GET['min_due'] ?? 0.00);
 
-        // Fetch all customer debt episodes from sales and repairs
-        // We aggregate by customer_phone (or customer_name if phone is missing)
+        // Fetch all customer debt episodes from sales and repairs, grouping by party_id with legacy fallback
         $salesRows = Database::fetchAll("
             SELECT 
-                s.customer_phone,
-                s.customer_name,
+                s.party_id,
+                COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                pt.is_supplier,
                 s.due_amount,
                 s.final_total_amount AS total_amount,
                 s.paid_amount,
@@ -52,14 +54,17 @@ class LedgerController
                 'SALE' AS record_type,
                 s.id AS record_id
             FROM sales s
+            LEFT JOIN parties pt ON pt.id = s.party_id
             WHERE s.due_amount > 0.00 AND s.is_voided = 0
             ORDER BY s.sale_date ASC
         ");
 
         $repairRows = Database::fetchAll("
             SELECT 
-                r.customer_phone,
-                r.customer_name,
+                r.party_id,
+                COALESCE(pt.phone, r.customer_phone) AS customer_phone,
+                COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                pt.is_supplier,
                 r.due_amount,
                 r.amount_charged AS total_amount,
                 r.paid_amount,
@@ -67,11 +72,12 @@ class LedgerController
                 'REPAIR' AS record_type,
                 r.id AS record_id
             FROM repair_records r
+            LEFT JOIN parties pt ON pt.id = r.party_id
             WHERE r.due_amount > 0.00 AND r.repair_type = 'CUSTOMER_SERVICE'
             ORDER BY r.repair_date ASC
         ");
 
-        // Merge and aggregate per customer key (phone preferred, fallback to sanitized name)
+        // Merge and aggregate by party_id (falling back to phone/name key for legacy rows with party_id IS NULL)
         $customers = [];
         $today = new \DateTimeImmutable(date('Y-m-d'));
 
@@ -81,23 +87,31 @@ class LedgerController
         $allDues = array_merge($salesRows, $repairRows);
 
         foreach ($allDues as $row) {
+            $pid   = !empty($row['party_id']) ? (int)$row['party_id'] : 0;
             $phone = trim($row['customer_phone'] ?? '');
-            $name = trim($row['customer_name'] ?? '');
+            $name  = trim($row['customer_name'] ?? '');
             if ($name === '' && $phone === '') {
                 $name = 'Walk-in Customer';
             }
 
-            // Key on phone if available; else on normalized name
-            $key = $phone !== '' ? $phone : 'name:' . strtolower($name);
+            if ($pid > 0) {
+                $key = 'party:' . $pid;
+            } else {
+                $key = $phone !== '' ? $phone : 'name:' . strtolower($name);
+            }
 
             if (!isset($customers[$key])) {
                 $customers[$key] = [
                     'key'            => $key,
+                    'party_id'       => $pid,
+                    'is_supplier'    => !empty($row['is_supplier']) ? 1 : 0,
                     'phone'          => $phone,
                     'name'           => $name !== '' ? $name : 'Unnamed Customer',
                     'total_credit'   => '0.00',
                     'total_paid'     => '0.00',
                     'total_due'      => '0.00',
+                    'payable_due'    => '0.00',
+                    'net_balance'    => '0.00',
                     'unpaid_bills'   => 0,
                     'oldest_date'    => $row['record_date'],
                     'days_old'       => 0,
@@ -128,11 +142,19 @@ class LedgerController
             unset($c);
         }
 
-        // Calculate aging days and totals
+        // Calculate aging days, party net balances, and totals
         foreach ($customers as &$c) {
             $recordDate = new \DateTimeImmutable($c['oldest_date']);
             $diff = $today->diff($recordDate);
             $c['days_old'] = $diff->days;
+
+            if (!empty($c['party_id'])) {
+                $bal = Party::balances((int)$c['party_id']);
+                $c['payable_due'] = $bal['payable'];
+                $c['net_balance'] = Financial::sub($c['total_due'], $bal['payable']);
+            } else {
+                $c['net_balance'] = $c['total_due'];
+            }
 
             $totalMarketUdhar = Financial::add($totalMarketUdhar, $c['total_due']);
             if ($c['days_old'] > 30) {
@@ -454,24 +476,27 @@ class LedgerController
 
         $today = new \DateTimeImmutable(date('Y-m-d'));
 
-        // Query vendors having unpaid/partial purchase consignments
+        // Query vendors/suppliers having unpaid/partial purchase consignments
         $vendorsWithDues = Database::fetchAll("
             SELECT 
                 v.id,
-                v.business_name,
+                COALESCE(NULLIF(v.business_name, ''), v.display_name) AS business_name,
+                v.display_name,
                 v.contact_person,
                 v.phone,
                 v.email,
+                v.is_customer,
+                v.is_supplier,
                 v.is_active,
                 COUNT(p.id) AS open_purchases_count,
                 COALESCE(SUM(p.total_amount), 0.00) AS total_purchased,
                 COALESCE(SUM(p.paid_amount), 0.00) AS total_paid,
                 COALESCE(SUM(p.due_amount), 0.00) AS total_due,
                 MIN(p.purchase_date) AS oldest_purchase_date
-            FROM vendors v
+            FROM parties v
             JOIN purchases p ON p.vendor_id = v.id
             WHERE p.due_amount > 0.00
-            GROUP BY v.id, v.business_name, v.contact_person, v.phone, v.email, v.is_active
+            GROUP BY v.id, v.business_name, v.display_name, v.contact_person, v.phone, v.email, v.is_customer, v.is_supplier, v.is_active
             ORDER BY total_due DESC
         ");
 
@@ -532,7 +557,7 @@ class LedgerController
         $this->requireVendorPayablesPermission();
 
         $vendorId = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $vendorId]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $vendorId]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -541,11 +566,13 @@ class LedgerController
         }
 
         $vendorData = $this->getVendorTimeline($vendorId);
+        $partyBalances = Party::balances($vendorId);
 
         View::render('ledgers/vendor_statement', [
             'pageTitle'      => "Vendor Statement: {$vendor['business_name']}",
             'vendor'         => $vendor,
             'summary'        => $vendorData['summary'],
+            'partyBalances'  => $partyBalances,
             'timeline'       => $vendorData['timeline'],
             'openPurchases'  => $vendorData['open_purchases'],
         ], 'main');
@@ -560,7 +587,7 @@ class LedgerController
         $this->requireVendorPayablesPermission();
 
         $vendorId = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $vendorId]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $vendorId]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -599,7 +626,7 @@ class LedgerController
         $this->requireVendorPayablesPermission();
 
         $vendorId = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $vendorId]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $vendorId]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -787,7 +814,7 @@ class LedgerController
                 p.payment_number LIKE :q1 OR 
                 p.transaction_ref LIKE :q2 OR 
                 p.notes LIKE :q3 OR
-                v.business_name LIKE :q4
+                COALESCE(NULLIF(v.business_name, ''), v.display_name) LIKE :q4
             )";
             $qWild = '%' . $search . '%';
             $params[':q1'] = $qWild;
@@ -801,7 +828,7 @@ class LedgerController
         $totalRows = (int)Database::fetchColumn("
             SELECT COUNT(*) 
             FROM payments p
-            LEFT JOIN vendors v ON v.id = p.vendor_id
+            LEFT JOIN parties v ON v.id = p.vendor_id
             {$whereSql}
         ", $params);
 
@@ -809,19 +836,21 @@ class LedgerController
             SELECT 
                 p.*,
                 u.full_name AS received_by_name,
-                v.business_name AS vendor_name,
+                COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name,
                 s.sale_number,
-                s.customer_name AS sale_customer_name,
-                s.customer_phone AS sale_customer_phone,
+                COALESCE(spt.display_name, s.customer_name) AS sale_customer_name,
+                COALESCE(spt.phone, s.customer_phone) AS sale_customer_phone,
                 r.repair_number,
-                r.customer_name AS repair_customer_name,
-                r.customer_phone AS repair_customer_phone,
+                COALESCE(rpt.display_name, r.customer_name) AS repair_customer_name,
+                COALESCE(rpt.phone, r.customer_phone) AS repair_customer_phone,
                 sr.return_number
             FROM payments p
             JOIN users u ON u.id = p.received_by
-            LEFT JOIN vendors v ON v.id = p.vendor_id
+            LEFT JOIN parties v ON v.id = p.vendor_id
             LEFT JOIN sales s ON (p.reference_table = 'sales' AND s.id = p.reference_id)
+            LEFT JOIN parties spt ON spt.id = s.party_id
             LEFT JOIN repair_records r ON (p.reference_table = 'repair_records' AND r.id = p.reference_id)
+            LEFT JOIN parties rpt ON rpt.id = r.party_id
             LEFT JOIN sale_returns sr ON (p.reference_table = 'sale_returns' AND sr.id = p.reference_id)
             {$whereSql}
             ORDER BY p.payment_date DESC, p.id DESC
@@ -832,7 +861,7 @@ class LedgerController
         $inflowSql = "
             SELECT COALESCE(SUM(amount), 0.00) 
             FROM payments p 
-            LEFT JOIN vendors v ON v.id = p.vendor_id
+            LEFT JOIN parties v ON v.id = p.vendor_id
             " . (!empty($where) ? $whereSql . " AND " : "WHERE ") . " p.transaction_type IN ('SALE_RECEIPT', 'REPAIR_RECEIPT')
         ";
         $totalInflow = (string)Database::fetchColumn($inflowSql, $params);
@@ -840,7 +869,7 @@ class LedgerController
         $outflowSql = "
             SELECT COALESCE(SUM(amount), 0.00) 
             FROM payments p 
-            LEFT JOIN vendors v ON v.id = p.vendor_id
+            LEFT JOIN parties v ON v.id = p.vendor_id
             " . (!empty($where) ? $whereSql . " AND " : "WHERE ") . " p.transaction_type IN ('PURCHASE_PAYMENT', 'SALE_REFUND')
         ";
         $totalOutflow = (string)Database::fetchColumn($outflowSql, $params);
@@ -870,17 +899,42 @@ class LedgerController
 
     /**
      * Retrieve complete customer timeline across sales, repairs, returns, and payments.
+     * Supports 'party:<id>', raw phone string, or 'name:<name>' legacy fallback.
      */
     private function getCustomerTimeline(string $identifier, bool $forUpdate = false): array
     {
-        $isPhone = !str_starts_with($identifier, 'name:');
-        $phoneValue = $isPhone ? $identifier : '';
-        $nameValue = !$isPhone ? substr($identifier, 5) : '';
+        $isPartyId = str_starts_with($identifier, 'party:');
+        $isNameKey = str_starts_with($identifier, 'name:');
+        $partyId   = $isPartyId ? (int)substr($identifier, 6) : 0;
+        $phoneValue = (!$isPartyId && !$isNameKey) ? $identifier : '';
+        $nameValue = $isNameKey ? substr($identifier, 5) : '';
+
+        $partyRow = null;
+        if ($partyId > 0) {
+            $partyRow = Party::findById($partyId);
+        } elseif ($phoneValue !== '') {
+            $partyRow = Party::findByPhone($phoneValue);
+            if ($partyRow) {
+                $partyId = (int)$partyRow['id'];
+            }
+        }
 
         $lockClause = $forUpdate ? 'FOR UPDATE' : '';
 
-        // Fetch sales
-        if ($isPhone) {
+        // Fetch sales & repairs by party_id (with phone/name fallback for legacy rows)
+        if ($partyId > 0) {
+            $sales = Database::fetchAll("
+                SELECT * FROM sales 
+                WHERE (party_id = :pid" . ($phoneValue !== '' ? " OR customer_phone = :phone" : "") . ") AND is_voided = 0
+                ORDER BY sale_date ASC, id ASC {$lockClause}
+            ", $phoneValue !== '' ? [':pid' => $partyId, ':phone' => $phoneValue] : [':pid' => $partyId]);
+
+            $repairs = Database::fetchAll("
+                SELECT * FROM repair_records 
+                WHERE (party_id = :pid" . ($phoneValue !== '' ? " OR customer_phone = :phone" : "") . ") AND repair_type = 'CUSTOMER_SERVICE'
+                ORDER BY repair_date ASC, id ASC {$lockClause}
+            ", $phoneValue !== '' ? [':pid' => $partyId, ':phone' => $phoneValue] : [':pid' => $partyId]);
+        } elseif (!$isNameKey && $phoneValue !== '') {
             $sales = Database::fetchAll("
                 SELECT * FROM sales 
                 WHERE customer_phone = :phone AND is_voided = 0
@@ -911,23 +965,25 @@ class LedgerController
         }
 
         // Determine customer display name & phone
-        $customerName = 'Walk-in Customer';
-        $customerPhone = $phoneValue;
+        $customerName = $partyRow ? (string)$partyRow['display_name'] : 'Walk-in Customer';
+        $customerPhone = $partyRow && !empty($partyRow['phone']) ? (string)$partyRow['phone'] : $phoneValue;
 
-        foreach ($sales as $s) {
-            if (!empty($s['customer_name'])) {
-                $customerName = $s['customer_name'];
+        if ($customerName === 'Walk-in Customer') {
+            foreach ($sales as $s) {
+                if (!empty($s['customer_name'])) {
+                    $customerName = $s['customer_name'];
+                }
+                if ($customerPhone === '' && !empty($s['customer_phone'])) {
+                    $customerPhone = $s['customer_phone'];
+                }
             }
-            if ($customerPhone === '' && !empty($s['customer_phone'])) {
-                $customerPhone = $s['customer_phone'];
-            }
-        }
-        foreach ($repairs as $r) {
-            if ($customerName === 'Walk-in Customer' && !empty($r['customer_name'])) {
-                $customerName = $r['customer_name'];
-            }
-            if ($customerPhone === '' && !empty($r['customer_phone'])) {
-                $customerPhone = $r['customer_phone'];
+            foreach ($repairs as $r) {
+                if ($customerName === 'Walk-in Customer' && !empty($r['customer_name'])) {
+                    $customerName = $r['customer_name'];
+                }
+                if ($customerPhone === '' && !empty($r['customer_phone'])) {
+                    $customerPhone = $r['customer_phone'];
+                }
             }
         }
 
@@ -1074,15 +1130,25 @@ class LedgerController
             $totalDue = Financial::add($totalDue, (string)$r['due_amount']);
         }
 
+        $partyBalances = $partyId > 0 ? Party::balances($partyId) : [
+            'receivable' => $totalDue,
+            'payable'    => '0.00',
+            'net'        => $totalDue,
+        ];
+
         return [
-            'exists'       => true,
-            'identifier'   => $identifier,
-            'name'         => $customerName,
-            'phone'        => $customerPhone,
-            'total_due'    => $totalDue,
-            'timeline'     => $timeline,
-            'open_sales'   => array_values($openSales),
-            'open_repairs' => array_values($openRepairs),
+            'exists'         => true,
+            'party_id'       => $partyId,
+            'is_customer'    => $partyRow ? (int)$partyRow['is_customer'] : 1,
+            'is_supplier'    => $partyRow ? (int)$partyRow['is_supplier'] : 0,
+            'party_balances' => $partyBalances,
+            'identifier'     => $identifier,
+            'name'           => $customerName,
+            'phone'          => $customerPhone,
+            'total_due'      => $totalDue,
+            'timeline'       => $timeline,
+            'open_sales'     => array_values($openSales),
+            'open_repairs'   => array_values($openRepairs),
         ];
     }
 

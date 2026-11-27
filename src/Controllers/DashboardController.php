@@ -189,10 +189,10 @@ class DashboardController
         ");
         $totalMarketUdhar = Financial::add($salesUdhar, $repairUdhar);
 
-        $vendorCols = $this->getTableColumnNames('vendors');
+        $vendorCols = $this->getTableColumnNames('parties');
         if (in_array('current_balance', $vendorCols, true)) {
             $totalSupplierPayables = (string)Database::fetchColumn("
-                SELECT COALESCE(SUM(current_balance), 0.00) FROM vendors WHERE current_balance > 0
+                SELECT COALESCE(SUM(current_balance), 0.00) FROM parties WHERE current_balance > 0
             ");
         } else {
             $totalSupplierPayables = (string)Database::fetchColumn("
@@ -206,11 +206,15 @@ class DashboardController
 
         // Recent Counter Sales (Last 6 records)
         $recentSales = Database::fetchAll("
-            SELECT s.id, s.sale_number, s.customer_name, s.customer_phone, s.sale_date, s.sale_time,
+            SELECT s.id, s.sale_number,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                   s.sale_date, s.sale_time,
                    s.final_total_amount, s.paid_amount, s.due_amount, s.payment_status,
                    u.full_name AS staff_name
             FROM sales s
             JOIN users u ON u.id = s.created_by
+            LEFT JOIN parties pt ON pt.id = s.party_id
             WHERE s.is_voided = 0
             ORDER BY s.id DESC
             LIMIT 6

@@ -21,6 +21,7 @@ defined('AMH_LOGS_PATH') or define('AMH_LOGS_PATH', AMH_STORAGE_PATH . DIRECTORY
 // Load Core Foundation
 require_once AMH_SRC_PATH . '/ErrorHandler.php';
 require_once AMH_SRC_PATH . '/Database.php';
+require_once AMH_SRC_PATH . '/Party.php';
 require_once AMH_SRC_PATH . '/Security.php';
 require_once AMH_SRC_PATH . '/Financial.php';
 require_once AMH_SRC_PATH . '/RateLimiter.php';
@@ -222,16 +223,20 @@ class SaleAndPaymentTest
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
-            CREATE TABLE vendors (
+            CREATE TABLE parties (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                business_name TEXT NULL,
                 contact_person TEXT NULL,
-                phone TEXT NOT NULL,
+                phone TEXT NULL,
+                phone_key TEXT UNIQUE NULL,
                 alt_phone TEXT NULL,
                 email TEXT NULL,
                 address TEXT NULL,
                 gstin TEXT NULL,
                 notes TEXT NULL,
+                is_customer INTEGER NOT NULL DEFAULT 1,
+                is_supplier INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -305,6 +310,9 @@ class SaleAndPaymentTest
                 sale_number TEXT UNIQUE NOT NULL,
                 sale_date TEXT NOT NULL,
                 sale_time TEXT NOT NULL,
+                sale_party_type TEXT NOT NULL DEFAULT 'CUSTOMER',
+                vendor_id INTEGER NULL,
+                party_id INTEGER NULL,
                 customer_name TEXT NULL,
                 customer_phone TEXT NULL,
                 subtotal_amount REAL NOT NULL,

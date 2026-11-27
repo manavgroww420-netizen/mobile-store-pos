@@ -48,6 +48,7 @@ require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPA
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'InventoryController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'PhoneController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'ImeiController.php';
+require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'PartyController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'VendorController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'PurchaseController.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Controllers' . DIRECTORY_SEPARATOR . 'SaleController.php';
@@ -85,6 +86,7 @@ use AMH\Controllers\ProductController;
 use AMH\Controllers\InventoryController;
 use AMH\Controllers\PhoneController;
 use AMH\Controllers\ImeiController;
+use AMH\Controllers\PartyController;
 use AMH\Controllers\VendorController;
 use AMH\Controllers\PurchaseController;
 use AMH\Controllers\SaleController;
@@ -288,6 +290,23 @@ Router::post('/phones/{id}/costs/create', [PhoneController::class, 'addCost']);
 
 // --- Dedicated Counter IMEI Search Tool ---
 Router::get('/imei', [ImeiController::class, 'search']);
+
+// --- Customers Directory & Unified Parties Routes ---
+Router::get('/customers', [PartyController::class, 'customersIndex']);
+Router::get('/customers/create', [PartyController::class, 'create']);
+Router::post('/customers/create', [PartyController::class, 'store']);
+Router::get('/customers/{id}', [PartyController::class, 'show']);
+Router::get('/customers/{id}/edit', [PartyController::class, 'edit']);
+Router::post('/customers/{id}/edit', [PartyController::class, 'update']);
+Router::post('/customers/{id}/toggle-status', [PartyController::class, 'toggleStatus']);
+Router::post('/customers/{id}/delete', [PartyController::class, 'delete']);
+
+Router::get('/parties', [PartyController::class, 'index']);
+Router::get('/parties/create', [PartyController::class, 'create']);
+Router::post('/parties/create', [PartyController::class, 'store']);
+Router::get('/parties/{id}', [PartyController::class, 'show']);
+Router::get('/parties/{id}/edit', [PartyController::class, 'edit']);
+Router::post('/parties/{id}/edit', [PartyController::class, 'update']);
 
 // --- Vendor Management Routes (Prompt 5) ---
 Router::get('/vendors', [VendorController::class, 'index']);

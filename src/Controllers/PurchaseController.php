@@ -6,6 +6,7 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
 use AMH\Financial;
 use AMH\AuditLogger;
@@ -68,7 +69,7 @@ class PurchaseController
             $whereClauses[] = "(
                 p.purchase_number LIKE :q1 OR 
                 p.vendor_invoice_no LIKE :q2 OR 
-                v.business_name LIKE :q3
+                COALESCE(NULLIF(v.business_name, ''), v.display_name) LIKE :q3
             )";
             $qWild = '%' . $search . '%';
             $params[':q1'] = $qWild;
@@ -82,7 +83,7 @@ class PurchaseController
         $countSql = "
             SELECT COUNT(*) 
             FROM purchases p
-            JOIN vendors v ON v.id = p.vendor_id
+            JOIN parties v ON v.id = p.vendor_id
             {$whereSql}
         ";
         $totalItems = (int)Database::fetchColumn($countSql, $params);
@@ -90,11 +91,11 @@ class PurchaseController
 
         // Retrieve paginated purchases
         $sql = "
-            SELECT p.*, v.business_name AS vendor_name, v.phone AS vendor_phone,
+            SELECT p.*, COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name, v.phone AS vendor_phone,
                    u.username AS operator_username,
                    (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) AS items_count
             FROM purchases p
-            JOIN vendors v ON v.id = p.vendor_id
+            JOIN parties v ON v.id = p.vendor_id
             LEFT JOIN users u ON u.id = p.created_by
             {$whereSql}
             ORDER BY p.purchase_date DESC, p.id DESC
@@ -102,8 +103,8 @@ class PurchaseController
         ";
         $purchases = Database::fetchAll($sql, $params);
 
-        // Fetch active vendors for filter dropdown
-        $vendors = Database::fetchAll("SELECT id, business_name FROM vendors ORDER BY business_name ASC");
+        // Fetch active suppliers for filter dropdown
+        $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE is_supplier = 1 ORDER BY business_name ASC");
 
         // Permissions
         $canManage = Authorization::hasPermission('manage_purchases');
@@ -143,7 +144,7 @@ class PurchaseController
     {
         Authorization::requirePermission('manage_purchases');
 
-        $vendors = Database::fetchAll("SELECT id, business_name, phone FROM vendors WHERE is_active = 1 ORDER BY business_name ASC");
+        $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name, display_name, phone, is_supplier FROM parties WHERE is_active = 1 ORDER BY is_supplier DESC, business_name ASC");
         $products = Database::fetchAll("
             SELECT p.id, p.category_id, p.brand, p.model_name, p.item_type, p.sku, p.default_sale_price,
                    c.name AS category_name
@@ -192,8 +193,8 @@ class PurchaseController
 
         $errors = [];
 
-        // 1. Validate Vendor
-        $vendor = Database::fetchOne("SELECT id, business_name, is_active FROM vendors WHERE id = :id", [':id' => $vendorId]);
+        // 1. Validate Vendor / Supplier Party
+        $vendor = Database::fetchOne("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name, is_active FROM parties WHERE id = :id", [':id' => $vendorId]);
         if (!$vendor) {
             $errors[] = 'Please select a valid vendor from the registered directory.';
         } elseif ((int)$vendor['is_active'] !== 1) {
@@ -348,7 +349,7 @@ class PurchaseController
 
         if (!empty($errors)) {
             View::flash('danger', implode(' ', $errors));
-            $vendors = Database::fetchAll("SELECT id, business_name, phone FROM vendors WHERE is_active = 1 ORDER BY business_name ASC");
+            $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name, display_name, phone, is_supplier FROM parties WHERE is_active = 1 ORDER BY is_supplier DESC, business_name ASC");
             $products = Database::fetchAll("SELECT id, category_id, brand, model_name, item_type, default_sale_price FROM products WHERE is_active = 1 ORDER BY brand ASC, model_name ASC");
             View::render('purchases/create', [
                 'pageTitle'   => 'Record New Purchase',
@@ -392,6 +393,9 @@ class PurchaseController
             ) {
                 // Generate unique purchase number
                 $purchaseNumber = 'PUR-' . date('Ymd', strtotime($purchaseDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+
+                // Mark party as supplier automatically
+                Party::touchRole($vendorId, 'supplier');
 
                 // 1. Insert Purchase Header
                 Database::execute("
@@ -660,11 +664,11 @@ class PurchaseController
 
         $id = (int)($params['id'] ?? 0);
         $purchase = Database::fetchOne("
-            SELECT p.*, v.business_name AS vendor_name, v.phone AS vendor_phone,
+            SELECT p.*, COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name, v.phone AS vendor_phone,
                    v.contact_person, v.gstin AS vendor_gstin, v.address AS vendor_address,
                    u.username AS operator_username, u.full_name AS operator_name
             FROM purchases p
-            JOIN vendors v ON v.id = p.vendor_id
+            JOIN parties v ON v.id = p.vendor_id
             LEFT JOIN users u ON u.id = p.created_by
             WHERE p.id = :id
         ", [':id' => $id]);
@@ -747,9 +751,9 @@ class PurchaseController
 
         $id = (int)($params['id'] ?? 0);
         $purchase = Database::fetchOne("
-            SELECT p.*, v.business_name AS vendor_name 
+            SELECT p.*, COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name 
             FROM purchases p
-            JOIN vendors v ON v.id = p.vendor_id
+            JOIN parties v ON v.id = p.vendor_id
             WHERE p.id = :id
         ", [':id' => $id]);
 
@@ -940,7 +944,7 @@ class PurchaseController
         Auth::requireLogin();
         Authorization::requirePermission('manage_purchases');
 
-        $vendors = Database::fetchAll("SELECT id, vendor_name, company_name FROM vendors WHERE is_active = 1 ORDER BY vendor_name ASC");
+        $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS vendor_name, contact_person AS company_name, phone FROM parties WHERE is_active = 1 ORDER BY is_supplier DESC, vendor_name ASC");
         $products = Database::fetchAll("
             SELECT p.id, p.brand, p.model_name, p.sku
             FROM products p
@@ -989,6 +993,7 @@ class PurchaseController
                         throw new \RuntimeException('Row #' . ($idx + 1) . ': Vendor, Product, Quantity (>0), and Unit Cost are required.');
                     }
 
+                    Party::touchRole($vendorId, 'supplier');
                     $pDate = trim((string)($r['purchase_date'] ?? date('Y-m-d')));
                     $invNo = trim((string)($r['vendor_invoice_no'] ?? '')) ?: null;
                     $paid = max(0.0, (float)($r['paid_amount'] ?? 0));

@@ -40,26 +40,18 @@ use AMH\Security;
                     </div>
                 </div>
                 <div class="card-body">
-                    <!-- Party Type: Customer vs Vendor (B2B) -->
-                    <div style="display: flex; gap: 16px; margin-bottom: 14px; padding: 10px 14px; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; align-items: center; flex-wrap: wrap;">
-                        <strong style="font-size: 0.85rem;">Sale To:</strong>
-                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem; font-weight: 600;">
-                            <input type="radio" name="sale_party_type" value="CUSTOMER" <?= empty($preselectedVendorId) ? 'checked' : '' ?> onchange="toggleSalePartyType('CUSTOMER')">
-                            <span>Walk-in / Retail Customer</span>
-                        </label>
-                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem; font-weight: 600;">
-                            <input type="radio" name="sale_party_type" value="VENDOR" <?= !empty($preselectedVendorId) ? 'checked' : '' ?> onchange="toggleSalePartyType('VENDOR')">
-                            <span>Vendor / B2B Dealer</span>
-                        </label>
-                    </div>
-
-                    <div id="vendor-select-row" style="display: <?= !empty($preselectedVendorId) ? 'block' : 'none' ?>; margin-bottom: 14px;">
-                        <label for="vendor_id" class="form-label" style="font-weight: 600;">Select Vendor / Dealer</label>
-                        <select id="vendor_id" name="vendor_id" class="form-control" onchange="onVendorSelected(this)">
-                            <option value="">-- Choose Vendor --</option>
+                    <div id="party-select-row" style="margin-bottom: 14px;">
+                        <label for="party_id_select" class="form-label" style="font-weight: 600;">Select Existing Party / Customer / Dealer (Optional)</label>
+                        <select id="party_id_select" name="party_id" class="form-control" onchange="onVendorSelected(this)">
+                            <option value="">-- Walk-in / Enter Name & Phone Below --</option>
                             <?php foreach (($vendors ?? []) as $v): ?>
-                                <option value="<?= (int)$v['id'] ?>" data-name="<?= Security::e($v['vendor_name']) ?>" data-phone="<?= Security::e((string)($v['phone'] ?? '')) ?>" <?= ($preselectedVendorId === (int)$v['id']) ? 'selected' : '' ?>>
-                                    <?= Security::e($v['vendor_name']) ?><?= !empty($v['company_name']) ? ' (' . Security::e($v['company_name']) . ')' : '' ?>
+                                <option value="<?= (int)$v['id'] ?>"
+                                        data-name="<?= Security::e((string)($v['display_name'] ?? $v['vendor_name'])) ?>"
+                                        data-phone="<?= Security::e((string)($v['phone'] ?? '')) ?>"
+                                        <?= (isset($preselectedParty) && (int)$preselectedParty['id'] === (int)$v['id']) ? 'selected' : '' ?>>
+                                    <?= Security::e((string)($v['display_name'] ?? $v['vendor_name'])) ?>
+                                    <?= !empty($v['phone']) ? ' (' . Security::e($v['phone']) . ')' : '' ?>
+                                    <?= !empty($v['is_supplier']) ? ' [Supplier]' : '' ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
@@ -73,6 +65,7 @@ use AMH\Security;
                                 id="customer_name" 
                                 name="customer_name" 
                                 class="form-control" 
+                                value="<?= Security::e((string)($preselectedParty['display_name'] ?? '')) ?>"
                                 placeholder="e.g. Ramesh Ghosh (Walk-in if blank)"
                             >
                         </div>
@@ -84,6 +77,7 @@ use AMH\Security;
                                 id="customer_phone" 
                                 name="customer_phone" 
                                 class="form-control" 
+                                value="<?= Security::e((string)($preselectedParty['phone'] ?? '')) ?>"
                                 placeholder="10-digit mobile number (e.g. 9830012345)" 
                                 maxlength="10" 
                                 pattern="[6-9][0-9]{9}"

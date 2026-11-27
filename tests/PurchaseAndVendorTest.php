@@ -21,6 +21,7 @@ defined('AMH_LOGS_PATH') or define('AMH_LOGS_PATH', AMH_STORAGE_PATH . DIRECTORY
 // Load Core Foundation
 require_once AMH_SRC_PATH . '/ErrorHandler.php';
 require_once AMH_SRC_PATH . '/Database.php';
+require_once AMH_SRC_PATH . '/Party.php';
 require_once AMH_SRC_PATH . '/Security.php';
 require_once AMH_SRC_PATH . '/Financial.php';
 require_once AMH_SRC_PATH . '/RateLimiter.php';
@@ -220,16 +221,20 @@ class PurchaseAndVendorTest
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
-            CREATE TABLE vendors (
+            CREATE TABLE parties (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                business_name TEXT NULL,
                 contact_person TEXT NULL,
-                phone TEXT NOT NULL,
+                phone TEXT NULL,
+                phone_key TEXT UNIQUE NULL,
                 alt_phone TEXT NULL,
                 email TEXT NULL,
                 address TEXT NULL,
                 gstin TEXT NULL,
                 notes TEXT NULL,
+                is_customer INTEGER NOT NULL DEFAULT 1,
+                is_supplier INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -443,11 +448,11 @@ class PurchaseAndVendorTest
     {
         // 1. Create a primary distributor
         Database::execute("
-            INSERT INTO vendors (id, business_name, contact_person, phone, email, address, gstin, notes, is_active)
-            VALUES (1, 'Kolkata Mobile Distributors', 'Rajesh Sharma', '9830012345', 'rajesh@kmd.com', '12 Ezra Street, Kolkata', '19ABCDE1234F1Z5', 'Primary handset distributor', 1)
+            INSERT INTO parties (id, display_name, business_name, contact_person, phone, phone_key, email, address, gstin, notes, is_customer, is_supplier, is_active)
+            VALUES (1, 'Kolkata Mobile Distributors', 'Kolkata Mobile Distributors', 'Rajesh Sharma', '9830012345', '9830012345', 'rajesh@kmd.com', '12 Ezra Street, Kolkata', '19ABCDE1234F1Z5', 'Primary handset distributor', 0, 1, 1)
         ");
 
-        $v = Database::fetchOne("SELECT * FROM vendors WHERE id = 1");
+        $v = Database::fetchOne("SELECT * FROM parties WHERE id = 1");
         $this->assert($v !== null && $v['business_name'] === 'Kolkata Mobile Distributors', 'Vendor: Kolkata Mobile Distributors created');
         $this->assert($v['phone'] === '9830012345', 'Vendor: Contact phone recorded correctly');
         $this->assert((int)$v['is_active'] === 1, 'Vendor: Default active status is 1');
@@ -470,23 +475,23 @@ class PurchaseAndVendorTest
 
         // Insert second vendor for accessory supplies
         Database::execute("
-            INSERT INTO vendors (id, business_name, contact_person, phone, address, is_active)
-            VALUES (2, 'Howrah Accessory Mart', 'Pradeep Roy', '9830099999', 'Chandni Chowk Market, Kolkata', 1)
+            INSERT INTO parties (id, display_name, business_name, contact_person, phone, phone_key, address, is_customer, is_supplier, is_active)
+            VALUES (2, 'Howrah Accessory Mart', 'Howrah Accessory Mart', 'Pradeep Roy', '9830099999', '9830099999', 'Chandni Chowk Market, Kolkata', 0, 1, 1)
         ");
 
-        $v2 = Database::fetchOne("SELECT * FROM vendors WHERE id = 2");
+        $v2 = Database::fetchOne("SELECT * FROM parties WHERE id = 2");
         $this->assert($v2 !== null && $v2['business_name'] === 'Howrah Accessory Mart', 'Vendor: Howrah Accessory Mart created');
     }
 
     private function testVendorUpdate(): void
     {
         Database::execute("
-            UPDATE vendors 
+            UPDATE parties 
             SET contact_person = 'Rajesh Kumar Sharma', notes = 'Updated primary distributor contact'
             WHERE id = 1
         ");
 
-        $v = Database::fetchOne("SELECT contact_person, notes FROM vendors WHERE id = 1");
+        $v = Database::fetchOne("SELECT contact_person, notes FROM parties WHERE id = 1");
         $this->assert($v['contact_person'] === 'Rajesh Kumar Sharma', 'Vendor Update: Contact person updated');
         $this->assert(str_contains($v['notes'], 'Updated primary'), 'Vendor Update: Notes updated');
 
@@ -496,13 +501,13 @@ class PurchaseAndVendorTest
     private function testVendorStatusToggle(): void
     {
         // Toggle vendor 2 to inactive
-        Database::execute("UPDATE vendors SET is_active = 0 WHERE id = 2");
-        $v2 = Database::fetchOne("SELECT is_active FROM vendors WHERE id = 2");
+        Database::execute("UPDATE parties SET is_active = 0 WHERE id = 2");
+        $v2 = Database::fetchOne("SELECT is_active FROM parties WHERE id = 2");
         $this->assert((int)$v2['is_active'] === 0, 'Vendor Status: Deactivated vendor successfully');
 
         // Toggle back to active
-        Database::execute("UPDATE vendors SET is_active = 1 WHERE id = 2");
-        $v2Active = Database::fetchOne("SELECT is_active FROM vendors WHERE id = 2");
+        Database::execute("UPDATE parties SET is_active = 1 WHERE id = 2");
+        $v2Active = Database::fetchOne("SELECT is_active FROM parties WHERE id = 2");
         $this->assert((int)$v2Active['is_active'] === 1, 'Vendor Status: Reactivated vendor successfully');
 
         AuditLogger::log('VENDOR_STATUS_TOGGLED', 'vendors', 2, ['is_active' => 0], ['is_active' => 1], 'Reactivated vendor');
@@ -512,8 +517,8 @@ class PurchaseAndVendorTest
     {
         // Create dummy vendor 3
         Database::execute("
-            INSERT INTO vendors (id, business_name, phone, is_active)
-            VALUES (3, 'Temporary Wholesaler', '9831112233', 1)
+            INSERT INTO parties (id, display_name, business_name, phone, phone_key, is_customer, is_supplier, is_active)
+            VALUES (3, 'Temporary Wholesaler', 'Temporary Wholesaler', '9831112233', '9831112233', 0, 1, 1)
         ");
 
         // Create a dummy purchase under vendor 3
@@ -540,11 +545,11 @@ class PurchaseAndVendorTest
 
         $deleted = false;
         if ($purchaseCount === 0) {
-            Database::execute("DELETE FROM vendors WHERE id = 3");
+            Database::execute("DELETE FROM parties WHERE id = 3");
             $deleted = true;
         }
 
-        $v3 = Database::fetchOne("SELECT * FROM vendors WHERE id = 3");
+        $v3 = Database::fetchOne("SELECT * FROM parties WHERE id = 3");
         $this->assert($deleted === true && $v3 === null, 'Vendor Deletion: Vendor with no purchases deleted cleanly');
         AuditLogger::log('VENDOR_DELETED', 'vendors', 3, null, null, 'Deleted vendor without history');
     }
@@ -552,14 +557,14 @@ class PurchaseAndVendorTest
     private function testInactiveVendorCannotReceivePurchases(): void
     {
         // Deactivate vendor 2
-        Database::execute("UPDATE vendors SET is_active = 0 WHERE id = 2");
+        Database::execute("UPDATE parties SET is_active = 0 WHERE id = 2");
 
-        $vendor = Database::fetchOne("SELECT is_active FROM vendors WHERE id = 2");
+        $vendor = Database::fetchOne("SELECT is_active FROM parties WHERE id = 2");
         $isBlocked = ((int)$vendor['is_active'] === 0);
         $this->assert($isBlocked === true, 'Intake Defense: Inactive vendor flagged as not eligible for new purchases');
 
         // Reactivate vendor 2 for subsequent tests
-        Database::execute("UPDATE vendors SET is_active = 1 WHERE id = 2");
+        Database::execute("UPDATE parties SET is_active = 1 WHERE id = 2");
     }
 
     // =========================================================================

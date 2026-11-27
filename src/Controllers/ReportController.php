@@ -108,10 +108,14 @@ class ReportController
         $whereSql = implode(' AND ', $where);
 
         $sales = Database::fetchAll("
-            SELECT s.*, u.full_name AS operator_name,
+            SELECT s.*,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                   u.full_name AS operator_name,
                    (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS items_count
             FROM sales s
             JOIN users u ON u.id = s.created_by
+            LEFT JOIN parties pt ON pt.id = s.party_id
             WHERE {$whereSql}
             ORDER BY s.sale_date DESC, s.id DESC
         ", $params);
@@ -375,11 +379,11 @@ class ReportController
         $phones = Database::fetchAll("
             SELECT ph.*, d.imei_1, d.imei_2, d.serial_number,
                    pr.brand, pr.model_name,
-                   v.business_name AS vendor_name
+                   COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name
             FROM phones ph
             JOIN devices d ON d.id = ph.device_id
             JOIN products pr ON pr.id = ph.product_id
-            LEFT JOIN vendors v ON v.id = ph.vendor_id
+            LEFT JOIN parties v ON v.id = COALESCE(ph.vendor_id, ph.seller_party_id)
             {$whereSql}
             ORDER BY ph.purchase_date ASC, ph.id ASC
         ", $params);
@@ -479,13 +483,23 @@ class ReportController
 
         // Gather all open debt rows
         $salesRows = Database::fetchAll("
-            SELECT customer_phone, customer_name, due_amount, final_total_amount AS total_amount, paid_amount, sale_date AS record_date
-            FROM sales WHERE due_amount > 0 AND is_voided = 0
+            SELECT s.party_id,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   s.due_amount, s.final_total_amount AS total_amount, s.paid_amount, s.sale_date AS record_date
+            FROM sales s
+            LEFT JOIN parties pt ON pt.id = s.party_id
+            WHERE s.due_amount > 0 AND s.is_voided = 0
         ");
 
         $repairRows = Database::fetchAll("
-            SELECT customer_phone, customer_name, due_amount, amount_charged AS total_amount, paid_amount, repair_date AS record_date
-            FROM repair_records WHERE due_amount > 0 AND repair_type = 'CUSTOMER_SERVICE'
+            SELECT r.party_id,
+                   COALESCE(pt.phone, r.customer_phone) AS customer_phone,
+                   COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                   r.due_amount, r.amount_charged AS total_amount, r.paid_amount, r.repair_date AS record_date
+            FROM repair_records r
+            LEFT JOIN parties pt ON pt.id = r.party_id
+            WHERE r.due_amount > 0 AND r.repair_type = 'CUSTOMER_SERVICE'
         ");
 
         $customers = [];
@@ -494,10 +508,11 @@ class ReportController
         $totalOverdue30   = '0.00';
 
         foreach (array_merge($salesRows, $repairRows) as $row) {
+            $pid   = !empty($row['party_id']) ? (int)$row['party_id'] : 0;
             $phone = trim($row['customer_phone'] ?? '');
             $name  = trim($row['customer_name'] ?? '');
             if ($name === '' && $phone === '') $name = 'Walk-in Customer';
-            $key = $phone !== '' ? $phone : 'name:' . strtolower($name);
+            $key = $pid > 0 ? ('party:' . $pid) : ($phone !== '' ? $phone : 'name:' . strtolower($name));
 
             if (!isset($customers[$key])) {
                 $customers[$key] = [
@@ -611,16 +626,16 @@ class ReportController
         $whereSql = implode(' AND ', $where);
 
         $purchases = Database::fetchAll("
-            SELECT p.*, v.business_name AS vendor_name, v.phone AS vendor_phone,
+            SELECT p.*, COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name, v.phone AS vendor_phone,
                    u.full_name AS operator_name
             FROM purchases p
-            JOIN vendors v ON v.id = p.vendor_id
+            JOIN parties v ON v.id = p.vendor_id
             JOIN users u ON u.id = p.created_by
             WHERE {$whereSql}
             ORDER BY p.purchase_date DESC, p.id DESC
         ", $params);
 
-        $vendors = Database::fetchAll("SELECT id, business_name FROM vendors ORDER BY business_name ASC");
+        $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE is_supplier = 1 ORDER BY business_name ASC");
 
         $totalConsignments = count($purchases);
         $totalAmount       = '0.00';
@@ -709,10 +724,14 @@ class ReportController
         $whereSql = implode(' AND ', $where);
 
         $repairs = Database::fetchAll("
-            SELECT r.*, u.full_name AS operator_name,
+            SELECT r.*,
+                   COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                   COALESCE(pt.phone, r.customer_phone) AS customer_phone,
+                   u.full_name AS operator_name,
                    d.imei_1, pr.brand, pr.model_name AS phone_model_name
             FROM repair_records r
             JOIN users u ON u.id = r.created_by
+            LEFT JOIN parties pt ON pt.id = r.party_id
             LEFT JOIN phones ph ON ph.id = r.phone_id
             LEFT JOIN devices d ON d.id = ph.device_id
             LEFT JOIN products pr ON pr.id = ph.product_id
@@ -817,16 +836,18 @@ class ReportController
         $payments = Database::fetchAll("
             SELECT p.*, u.full_name AS staff_name,
                    s.sale_number, r.repair_number, pur.purchase_number, sr.return_number,
-                   v.business_name AS vendor_name,
-                   s.customer_name AS sale_customer,
-                   r.customer_name AS repair_customer
+                   COALESCE(NULLIF(v.business_name, ''), v.display_name) AS vendor_name,
+                   COALESCE(spt.display_name, s.customer_name) AS sale_customer,
+                   COALESCE(rpt.display_name, r.customer_name) AS repair_customer
             FROM payments p
             JOIN users u ON u.id = p.received_by
             LEFT JOIN sales s ON (s.id = p.reference_id AND p.reference_table = 'sales')
+            LEFT JOIN parties spt ON spt.id = s.party_id
             LEFT JOIN repair_records r ON (r.id = p.reference_id AND p.reference_table = 'repair_records')
+            LEFT JOIN parties rpt ON rpt.id = r.party_id
             LEFT JOIN purchases pur ON (pur.id = p.reference_id AND p.reference_table = 'purchases')
             LEFT JOIN sale_returns sr ON (sr.id = p.reference_id AND p.reference_table = 'sale_returns')
-            LEFT JOIN vendors v ON v.id = p.vendor_id
+            LEFT JOIN parties v ON v.id = p.vendor_id
             WHERE p.payment_date = :pdate
             ORDER BY p.id ASC
         ", [':pdate' => $selectedDate]);

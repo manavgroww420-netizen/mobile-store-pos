@@ -43,10 +43,17 @@
                 </div>
             </div>
             <div class="col-md-5 text-md-end mt-3 mt-md-0">
-                <div class="text-xs text-uppercase text-muted font-weight-bold">Current Net Payable Due</div>
+                <div class="text-xs text-uppercase text-muted font-weight-bold">Current Payable Due</div>
                 <div class="display-6 font-weight-bold <?= (float)$summary['total_due'] > 0 ? 'text-danger' : 'text-success' ?>">
                     ₹ <?= number_format((float)$summary['total_due'], 2) ?>
                 </div>
+                <?php if (!empty($partyBalances) && (float)$partyBalances['receivable'] > 0): ?>
+                    <div class="small text-muted mt-1">
+                        Customer Receivable: <strong class="text-primary">₹ <?= number_format((float)$partyBalances['receivable'], 2) ?></strong> &bull;
+                        Net Balance: <strong>₹ <?= number_format((float)$partyBalances['net'], 2) ?></strong>
+                        (<a href="/customers/<?= (int)$vendor['id'] ?>">View Profile</a>)
+                    </div>
+                <?php endif; ?>
                 <?php if ((float)$summary['total_due'] <= 0.00): ?>
                     <span class="badge bg-success">ACCOUNT FULLY SETTLED</span>
                 <?php else: ?>

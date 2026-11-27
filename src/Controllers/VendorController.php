@@ -6,20 +6,21 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
 use AMH\AuditLogger;
 use AMH\View;
 
 /**
- * Vendor Management Controller
+ * Vendor Management Controller (Supplier Filtered View over Unified Parties)
  *
- * Handles supplier and wholesale distributor directory,
+ * Handles supplier and wholesale distributor directory (is_supplier = 1),
  * contact details, active status toggling, and vendor profile inspection.
  */
 class VendorController
 {
     /**
-     * List vendors with search, status filtering, and pagination.
+     * List suppliers (is_supplier = 1) with search, status filtering, and pagination.
      */
     public function index(): void
     {
@@ -35,7 +36,7 @@ class VendorController
         $perPage = 15;
         $offset = ($page - 1) * $perPage;
 
-        $whereClauses = [];
+        $whereClauses = ["v.is_supplier = 1"];
         $params = [];
 
         if ($statusFilter === 'ACTIVE') {
@@ -46,11 +47,12 @@ class VendorController
 
         if ($search !== '') {
             $whereClauses[] = "(
-                v.business_name LIKE :q1 OR 
-                v.contact_person LIKE :q2 OR 
-                v.phone LIKE :q3 OR 
-                v.gstin LIKE :q4 OR
-                v.email LIKE :q5
+                v.display_name LIKE :q1 OR 
+                v.business_name LIKE :q2 OR 
+                v.contact_person LIKE :q3 OR 
+                v.phone LIKE :q4 OR 
+                v.gstin LIKE :q5 OR
+                v.email LIKE :q6
             )";
             $qWild = '%' . $search . '%';
             $params[':q1'] = $qWild;
@@ -58,26 +60,28 @@ class VendorController
             $params[':q3'] = $qWild;
             $params[':q4'] = $qWild;
             $params[':q5'] = $qWild;
+            $params[':q6'] = $qWild;
         }
 
         $whereSql = !empty($whereClauses) ? "WHERE " . implode(" AND ", $whereClauses) : "";
 
         // Total count
-        $countSql = "SELECT COUNT(*) FROM vendors v {$whereSql}";
+        $countSql = "SELECT COUNT(*) FROM parties v {$whereSql}";
         $totalItems = (int)Database::fetchColumn($countSql, $params);
         $totalPages = max(1, (int)ceil($totalItems / $perPage));
 
         // Retrieve paginated records with aggregate purchase metrics
         $sql = "
             SELECT v.*,
+                   COALESCE(NULLIF(v.business_name, ''), v.display_name) AS business_name,
                    COUNT(p.id) AS total_purchases_count,
                    COALESCE(SUM(p.total_amount), 0.00) AS total_purchased_amount,
                    COALESCE(SUM(p.due_amount), 0.00) AS total_due_amount
-            FROM vendors v
+            FROM parties v
             LEFT JOIN purchases p ON p.vendor_id = v.id
             {$whereSql}
             GROUP BY v.id
-            ORDER BY v.business_name ASC
+            ORDER BY COALESCE(NULLIF(v.business_name, ''), v.display_name) ASC
             LIMIT {$perPage} OFFSET {$offset}
         ";
         $vendors = Database::fetchAll($sql, $params);
@@ -198,31 +202,64 @@ class VendorController
             return;
         }
 
-        Database::execute("
-            INSERT INTO vendors (
-                business_name, contact_person, phone, alt_phone,
-                email, address, gstin, notes, is_active,
-                created_at, updated_at
-            ) VALUES (
-                :bname, :cperson, :phone, :altphone,
-                :email, :address, :gstin, :notes, :active,
-                NOW(), NOW()
-            )
-        ", [
-            ':bname'    => $businessName,
-            ':cperson'  => $contactPerson !== '' ? $contactPerson : null,
-            ':phone'    => $phone,
-            ':altphone' => $altPhone !== '' ? $altPhone : null,
-            ':email'    => $email !== '' ? $email : null,
-            ':address'  => $address !== '' ? $address : null,
-            ':gstin'    => $gstin !== '' ? $gstin : null,
-            ':notes'    => $notes !== '' ? $notes : null,
-            ':active'   => $isActive,
-        ]);
+        $phoneKey = Party::normalizePhone($phone);
+        $existing = $phoneKey !== null ? Party::findByPhone($phoneKey) : null;
 
-        $vendorId = (int)Database::lastInsertId();
-        if ($vendorId === 0) {
-            $vendorId = (int)Database::fetchColumn("SELECT MAX(id) FROM vendors");
+        if ($existing) {
+            $vendorId = (int)$existing['id'];
+            Party::touchRole($vendorId, 'supplier');
+            Database::execute("
+                UPDATE parties SET
+                    business_name = COALESCE(NULLIF(business_name, ''), :bname),
+                    contact_person = COALESCE(NULLIF(contact_person, ''), :cperson),
+                    alt_phone = COALESCE(NULLIF(alt_phone, ''), :altphone),
+                    email = COALESCE(NULLIF(email, ''), :email),
+                    address = COALESCE(NULLIF(address, ''), :address),
+                    gstin = COALESCE(NULLIF(gstin, ''), :gstin),
+                    notes = COALESCE(NULLIF(notes, ''), :notes),
+                    is_active = :active,
+                    updated_at = NOW()
+                WHERE id = :id
+            ", [
+                ':bname'    => $businessName,
+                ':cperson'  => $contactPerson !== '' ? $contactPerson : null,
+                ':altphone' => $altPhone !== '' ? $altPhone : null,
+                ':email'    => $email !== '' ? $email : null,
+                ':address'  => $address !== '' ? $address : null,
+                ':gstin'    => $gstin !== '' ? $gstin : null,
+                ':notes'    => $notes !== '' ? $notes : null,
+                ':active'   => $isActive,
+                ':id'       => $vendorId,
+            ]);
+        } else {
+            Database::execute("
+                INSERT INTO parties (
+                    display_name, business_name, contact_person, phone, phone_key, alt_phone,
+                    email, address, gstin, notes, is_customer, is_supplier, is_active,
+                    created_at, updated_at
+                ) VALUES (
+                    :dname, :bname, :cperson, :phone, :pkey, :altphone,
+                    :email, :address, :gstin, :notes, 0, 1, :active,
+                    NOW(), NOW()
+                )
+            ", [
+                ':dname'    => $businessName,
+                ':bname'    => $businessName,
+                ':cperson'  => $contactPerson !== '' ? $contactPerson : null,
+                ':phone'    => $phone,
+                ':pkey'     => $phoneKey,
+                ':altphone' => $altPhone !== '' ? $altPhone : null,
+                ':email'    => $email !== '' ? $email : null,
+                ':address'  => $address !== '' ? $address : null,
+                ':gstin'    => $gstin !== '' ? $gstin : null,
+                ':notes'    => $notes !== '' ? $notes : null,
+                ':active'   => $isActive,
+            ]);
+
+            $vendorId = (int)Database::lastInsertId();
+            if ($vendorId === 0) {
+                $vendorId = (int)Database::fetchColumn("SELECT MAX(id) FROM parties");
+            }
         }
 
         AuditLogger::log(
@@ -246,7 +283,7 @@ class VendorController
         Auth::requireLogin();
 
         $id = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $id]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $id]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor record not found.');
@@ -327,7 +364,7 @@ class VendorController
         Authorization::requirePermission('manage_purchases');
 
         $id = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $id]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $id]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -349,7 +386,7 @@ class VendorController
         Authorization::requirePermission('manage_purchases');
 
         $id = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT * FROM vendors WHERE id = :id", [':id' => $id]);
+        $vendor = Database::fetchOne("SELECT *, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $id]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -424,11 +461,15 @@ class VendorController
             'is_active'      => $vendor['is_active'],
         ];
 
+        $phoneKey = Party::normalizePhone($phone);
+
         Database::execute("
-            UPDATE vendors SET
-                business_name = :bname,
+            UPDATE parties SET
+                display_name = CASE WHEN display_name = '' OR display_name = :old_bn THEN :bname ELSE display_name END,
+                business_name = :bname2,
                 contact_person = :cperson,
                 phone = :phone,
+                phone_key = :pkey,
                 alt_phone = :altphone,
                 email = :email,
                 address = :address,
@@ -438,9 +479,12 @@ class VendorController
                 updated_at = NOW()
             WHERE id = :id
         ", [
+            ':old_bn'   => $vendor['business_name'],
             ':bname'    => $businessName,
+            ':bname2'   => $businessName,
             ':cperson'  => $contactPerson !== '' ? $contactPerson : null,
             ':phone'    => $phone,
+            ':pkey'     => $phoneKey,
             ':altphone' => $altPhone !== '' ? $altPhone : null,
             ':email'    => $email !== '' ? $email : null,
             ':address'  => $address !== '' ? $address : null,
@@ -471,7 +515,7 @@ class VendorController
         Authorization::requirePermission('manage_purchases');
 
         $id = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT id, business_name, is_active FROM vendors WHERE id = :id", [':id' => $id]);
+        $vendor = Database::fetchOne("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name, is_active FROM parties WHERE id = :id", [':id' => $id]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -488,7 +532,7 @@ class VendorController
 
         $newStatus = (int)$vendor['is_active'] === 1 ? 0 : 1;
 
-        Database::execute("UPDATE vendors SET is_active = :st, updated_at = NOW() WHERE id = :id", [
+        Database::execute("UPDATE parties SET is_active = :st, updated_at = NOW() WHERE id = :id", [
             ':st' => $newStatus,
             ':id' => $id,
         ]);
@@ -508,14 +552,14 @@ class VendorController
     }
 
     /**
-     * Safe deletion defense: blocks deletion if vendor has purchases.
+     * Safe deletion defense: blocks deletion if vendor has purchases or linked records.
      */
     public function delete(array $params): void
     {
         Authorization::requirePermission('manage_purchases');
 
         $id = (int)($params['id'] ?? 0);
-        $vendor = Database::fetchOne("SELECT id, business_name FROM vendors WHERE id = :id", [':id' => $id]);
+        $vendor = Database::fetchOne("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS business_name FROM parties WHERE id = :id", [':id' => $id]);
 
         if (!$vendor) {
             View::flash('danger', 'Vendor not found.');
@@ -530,16 +574,19 @@ class VendorController
             return;
         }
 
-        // Check for historical purchases
+        // Check for historical purchases or linked party records
         $purchaseCount = (int)Database::fetchColumn("SELECT COUNT(*) FROM purchases WHERE vendor_id = :id", [':id' => $id]);
+        $otherCount = (int)Database::fetchColumn("SELECT COUNT(*) FROM sales WHERE party_id = :id OR vendor_id = :id2", [':id' => $id, ':id2' => $id])
+            + (int)Database::fetchColumn("SELECT COUNT(*) FROM repair_records WHERE party_id = :id", [':id' => $id])
+            + (int)Database::fetchColumn("SELECT COUNT(*) FROM phones WHERE vendor_id = :id OR seller_party_id = :id2", [':id' => $id, ':id2' => $id]);
 
-        if ($purchaseCount > 0) {
-            View::flash('danger', "Cannot delete vendor '{$vendor['business_name']}' because {$purchaseCount} historical purchase consignment(s) exist. Deactivate this vendor instead to preserve accounting history.");
+        if ($purchaseCount > 0 || $otherCount > 0) {
+            View::flash('danger', "Cannot delete vendor '{$vendor['business_name']}' because linked records exist. Deactivate instead to preserve accounting history.");
             Security::safeRedirect("/vendors/{$id}");
             return;
         }
 
-        Database::execute("DELETE FROM vendors WHERE id = :id", [':id' => $id]);
+        Database::execute("DELETE FROM parties WHERE id = :id", [':id' => $id]);
 
         AuditLogger::log(
             'VENDOR_DELETED',

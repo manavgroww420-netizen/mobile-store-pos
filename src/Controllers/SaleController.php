@@ -6,6 +6,7 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
 use AMH\Financial;
 use AMH\AuditLogger;
@@ -66,8 +67,8 @@ class SaleController
         if ($search !== '') {
             $whereClauses[] = "(
                 s.sale_number LIKE :q1 OR 
-                s.customer_name LIKE :q2 OR 
-                s.customer_phone LIKE :q3
+                COALESCE(pt.display_name, s.customer_name) LIKE :q2 OR 
+                COALESCE(pt.phone, s.customer_phone) LIKE :q3
             )";
             $qWild = '%' . $search . '%';
             $params[':q1'] = $qWild;
@@ -78,7 +79,7 @@ class SaleController
         $whereSql = !empty($whereClauses) ? "WHERE " . implode(" AND ", $whereClauses) : "";
 
         // Total records count
-        $countSql = "SELECT COUNT(*) FROM sales s {$whereSql}";
+        $countSql = "SELECT COUNT(*) FROM sales s LEFT JOIN parties pt ON pt.id = s.party_id {$whereSql}";
         $totalItems = (int)Database::fetchColumn($countSql, $params);
         $totalPages = max(1, (int)ceil($totalItems / $perPage));
 
@@ -91,6 +92,7 @@ class SaleController
                 COALESCE(SUM(s.due_amount), 0.00) AS total_due,
                 COALESCE(SUM(s.gross_profit), 0.00) AS total_gross_profit
             FROM sales s 
+            LEFT JOIN parties pt ON pt.id = s.party_id
             {$whereSql}
         ";
         $stats = Database::fetchOne($statsSql, $params) ?: [
@@ -103,9 +105,13 @@ class SaleController
 
         // Retrieve paginated records
         $sql = "
-            SELECT s.*, u.username AS cashier_username,
+            SELECT s.*,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                   u.username AS cashier_username,
                    (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS items_count
             FROM sales s
+            LEFT JOIN parties pt ON pt.id = s.party_id
             LEFT JOIN users u ON u.id = s.created_by
             {$whereSql}
             ORDER BY s.sale_date DESC, s.sale_time DESC, s.id DESC
@@ -171,9 +177,11 @@ class SaleController
 
         $vendors = [];
         try {
-            $vendors = Database::fetchAll("SELECT id, vendor_name, phone, company_name FROM vendors WHERE is_active = 1 ORDER BY vendor_name ASC");
+            $vendors = Database::fetchAll("SELECT id, COALESCE(NULLIF(business_name, ''), display_name) AS vendor_name, display_name, phone, contact_person AS company_name, is_customer, is_supplier FROM parties WHERE is_active = 1 ORDER BY is_supplier DESC, display_name ASC");
         } catch (\Throwable) {}
         $preselectedVendorId = isset($_GET['vendor_id']) ? (int)$_GET['vendor_id'] : null;
+        $preselectedPartyId  = isset($_GET['party_id']) ? (int)$_GET['party_id'] : $preselectedVendorId;
+        $preselectedParty    = ($preselectedPartyId > 0) ? Party::findById($preselectedPartyId) : null;
 
         View::render('sales/create', [
             'pageTitle'           => 'New Counter Sale Entry',
@@ -181,6 +189,7 @@ class SaleController
             'phones'              => $phones,
             'vendors'             => $vendors,
             'preselectedVendorId' => $preselectedVendorId,
+            'preselectedParty'    => $preselectedParty,
             'canApplyDiscounts'   => $canApplyDiscounts,
             'canViewCosts'        => $canViewCosts,
             'todayDate'           => date('Y-m-d'),
@@ -204,21 +213,29 @@ class SaleController
 
         $saleDate        = trim($_POST['sale_date'] ?? date('Y-m-d'));
         $saleTime        = trim($_POST['sale_time'] ?? date('H:i:s'));
+        $partyIdInput    = (int)($_POST['party_id'] ?? 0);
         $salePartyType   = strtoupper(trim($_POST['sale_party_type'] ?? 'CUSTOMER'));
         if (!in_array($salePartyType, ['CUSTOMER', 'VENDOR'], true)) {
             $salePartyType = 'CUSTOMER';
         }
         $vendorId        = ($salePartyType === 'VENDOR') ? (int)($_POST['vendor_id'] ?? 0) : null;
+        if ($partyIdInput <= 0 && $vendorId > 0) {
+            $partyIdInput = $vendorId;
+        }
         $customerName    = trim($_POST['customer_name'] ?? '');
         $customerPhone   = trim($_POST['customer_phone'] ?? '');
-        if ($salePartyType === 'VENDOR' && $vendorId > 0) {
-            $vRow = Database::fetchOne("SELECT vendor_name, phone FROM vendors WHERE id = :vid", [':vid' => $vendorId]);
-            if ($vRow) {
+        if ($partyIdInput > 0) {
+            $pRow = Party::findById($partyIdInput);
+            if ($pRow) {
                 if ($customerName === '') {
-                    $customerName = (string)$vRow['vendor_name'];
+                    $customerName = (string)$pRow['display_name'];
                 }
-                if ($customerPhone === '' && !empty($vRow['phone'])) {
-                    $customerPhone = (string)$vRow['phone'];
+                if ($customerPhone === '' && !empty($pRow['phone'])) {
+                    $customerPhone = (string)$pRow['phone'];
+                }
+                if ((int)$pRow['is_supplier'] === 1) {
+                    $salePartyType = 'VENDOR';
+                    $vendorId = $partyIdInput;
                 }
             }
         }
@@ -293,7 +310,7 @@ class SaleController
             $createdSaleNumber = '';
 
             Database::transaction(function() use (
-                $saleDate, $saleTime, $salePartyType, $vendorId, $customerName, $customerPhone, $notes,
+                $saleDate, $saleTime, $partyIdInput, $salePartyType, $vendorId, $customerName, $customerPhone, $notes,
                 $discountAmount, $initialPayment, $paymentMode, $transactionRef,
                 $rawItems, $cashierId, &$createdSaleId, &$createdSaleNumber
             ) {
@@ -482,19 +499,71 @@ class SaleController
                     $paymentStatus = 'PARTIAL';
                 }
 
-                // 5. Insert sales header (schema-adaptive for sale_party_type & vendor_id)
+                // 5. Insert sales header (schema-adaptive for party_id, sale_party_type & vendor_id)
                 $hasPartyCols = false;
+                $hasPartyIdCol = false;
                 try {
                     $sCols = Database::fetchAll("DESCRIBE sales");
-                    $hasPartyCols = in_array('sale_party_type', array_column($sCols, 'Field'), true);
+                    $sFields = array_column($sCols, 'Field');
+                    $hasPartyCols = in_array('sale_party_type', $sFields, true);
+                    $hasPartyIdCol = in_array('party_id', $sFields, true);
                 } catch (\Throwable) {
                     try {
                         $sCols = Database::fetchAll("PRAGMA table_info(sales)");
-                        $hasPartyCols = in_array('sale_party_type', array_column($sCols, 'name'), true);
+                        $sFields = array_column($sCols, 'name');
+                        $hasPartyCols = in_array('sale_party_type', $sFields, true);
+                        $hasPartyIdCol = in_array('party_id', $sFields, true);
                     } catch (\Throwable) {}
                 }
 
-                if ($hasPartyCols) {
+                $resolvedPartyId = null;
+                if ($hasPartyIdCol) {
+                    if ($partyIdInput > 0) {
+                        $resolvedPartyId = $partyIdInput;
+                        Party::touchRole($resolvedPartyId, 'customer');
+                    } elseif ($customerName !== '' || $customerPhone !== '') {
+                        $resolvedPartyId = Party::findOrCreate([
+                            'display_name' => $customerName !== '' ? $customerName : $customerPhone,
+                            'phone'        => $customerPhone,
+                            'is_customer'  => 1,
+                        ]);
+                    }
+                }
+
+                if ($hasPartyCols && $hasPartyIdCol) {
+                    Database::execute("
+                        INSERT INTO sales (
+                            sale_number, sale_date, sale_time, sale_party_type, vendor_id, party_id, customer_name, customer_phone,
+                            subtotal_amount, discount_amount, final_total_amount,
+                            paid_amount, due_amount, payment_status, total_cost_basis, gross_profit,
+                            notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :snum, :sdate, :stime, :ptype, :vid, :pid, :cname, :cphone,
+                            :subtotal, :discount, :final_total,
+                            :paid, :due, :pstatus, :cost_basis, :profit,
+                            :notes, :creator, NOW(), NOW()
+                        )
+                    ", [
+                        ':snum'        => $saleNumber,
+                        ':sdate'       => $saleDate,
+                        ':stime'       => $saleTime,
+                        ':ptype'       => $salePartyType,
+                        ':vid'         => ($salePartyType === 'VENDOR' && $vendorId > 0) ? $vendorId : null,
+                        ':pid'         => $resolvedPartyId,
+                        ':cname'       => $customerName !== '' ? $customerName : null,
+                        ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
+                        ':subtotal'    => $subtotalAmount,
+                        ':discount'    => $discountAmount,
+                        ':final_total' => $finalTotalAmount,
+                        ':paid'        => $paidAmount,
+                        ':due'         => $dueAmount,
+                        ':pstatus'     => $paymentStatus,
+                        ':cost_basis'  => $totalCostBasis,
+                        ':profit'      => $grossProfit,
+                        ':notes'       => $notes !== '' ? $notes : null,
+                        ':creator'     => $cashierId,
+                    ]);
+                } elseif ($hasPartyCols) {
                     Database::execute("
                         INSERT INTO sales (
                             sale_number, sale_date, sale_time, sale_party_type, vendor_id, customer_name, customer_phone,
@@ -513,6 +582,37 @@ class SaleController
                         ':stime'       => $saleTime,
                         ':ptype'       => $salePartyType,
                         ':vid'         => ($salePartyType === 'VENDOR' && $vendorId > 0) ? $vendorId : null,
+                        ':cname'       => $customerName !== '' ? $customerName : null,
+                        ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
+                        ':subtotal'    => $subtotalAmount,
+                        ':discount'    => $discountAmount,
+                        ':final_total' => $finalTotalAmount,
+                        ':paid'        => $paidAmount,
+                        ':due'         => $dueAmount,
+                        ':pstatus'     => $paymentStatus,
+                        ':cost_basis'  => $totalCostBasis,
+                        ':profit'      => $grossProfit,
+                        ':notes'       => $notes !== '' ? $notes : null,
+                        ':creator'     => $cashierId,
+                    ]);
+                } elseif ($hasPartyIdCol) {
+                    Database::execute("
+                        INSERT INTO sales (
+                            sale_number, sale_date, sale_time, party_id, customer_name, customer_phone,
+                            subtotal_amount, discount_amount, final_total_amount,
+                            paid_amount, due_amount, payment_status, total_cost_basis, gross_profit,
+                            notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :snum, :sdate, :stime, :pid, :cname, :cphone,
+                            :subtotal, :discount, :final_total,
+                            :paid, :due, :pstatus, :cost_basis, :profit,
+                            :notes, :creator, NOW(), NOW()
+                        )
+                    ", [
+                        ':snum'        => $saleNumber,
+                        ':sdate'       => $saleDate,
+                        ':stime'       => $saleTime,
+                        ':pid'         => $resolvedPartyId,
                         ':cname'       => $customerName !== '' ? $customerName : null,
                         ':cphone'      => $customerPhone !== '' ? $customerPhone : null,
                         ':subtotal'    => $subtotalAmount,
@@ -753,8 +853,13 @@ class SaleController
 
         $id = (int)($params['id'] ?? 0);
         $sale = Database::fetchOne("
-            SELECT s.*, u.username AS cashier_username, u.full_name AS cashier_fullname
+            SELECT s.*,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone,
+                   pt.is_customer AS party_is_customer, pt.is_supplier AS party_is_supplier,
+                   u.username AS cashier_username, u.full_name AS cashier_fullname
             FROM sales s
+            LEFT JOIN parties pt ON pt.id = s.party_id
             LEFT JOIN users u ON u.id = s.created_by
             WHERE s.id = :id
         ", [':id' => $id]);
@@ -811,7 +916,14 @@ class SaleController
         $this->requireSalesPermission();
 
         $id = (int)($params['id'] ?? 0);
-        $sale = Database::fetchOne("SELECT * FROM sales WHERE id = :id", [':id' => $id]);
+        $sale = Database::fetchOne("
+            SELECT s.*,
+                   COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone
+            FROM sales s
+            LEFT JOIN parties pt ON pt.id = s.party_id
+            WHERE s.id = :id
+        ", [':id' => $id]);
 
         if (!$sale) {
             View::flash('danger', 'Sale record not found.');

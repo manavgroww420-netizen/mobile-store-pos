@@ -135,8 +135,8 @@ class ReturnController
             $whereClauses[] = "(
                 sr.return_number LIKE :q1 OR 
                 s.sale_number LIKE :q2 OR 
-                s.customer_name LIKE :q3 OR 
-                s.customer_phone LIKE :q4 OR
+                COALESCE(pt.display_name, s.customer_name) LIKE :q3 OR 
+                COALESCE(pt.phone, s.customer_phone) LIKE :q4 OR
                 sr.reason LIKE :q5
             )";
             $qWild = '%' . $search . '%';
@@ -154,6 +154,7 @@ class ReturnController
             SELECT COUNT(*) 
             FROM sale_returns sr
             JOIN sales s ON s.id = sr.sale_id
+            LEFT JOIN parties pt ON pt.id = s.party_id
             {$whereSql}
         ";
         $totalItems = (int)Database::fetchColumn($countSql, $params);
@@ -169,6 +170,7 @@ class ReturnController
                 COALESCE(SUM(sr.net_profit_reversed), 0.00) AS total_profit_reversed
             FROM sale_returns sr
             JOIN sales s ON s.id = sr.sale_id
+            LEFT JOIN parties pt ON pt.id = s.party_id
             {$whereSql}
         ";
         $stats = Database::fetchOne($statsSql, $params) ?: [
@@ -183,10 +185,13 @@ class ReturnController
         $sql = "
             SELECT 
                 sr.*,
-                s.sale_number, s.customer_name, s.customer_phone,
+                s.sale_number,
+                COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                COALESCE(pt.phone, s.customer_phone) AS customer_phone,
                 u.full_name AS created_by_name
             FROM sale_returns sr
             JOIN sales s ON s.id = sr.sale_id
+            LEFT JOIN parties pt ON pt.id = s.party_id
             JOIN users u ON u.id = sr.created_by
             {$whereSql}
             ORDER BY sr.return_date DESC, sr.return_time DESC, sr.id DESC
@@ -713,10 +718,13 @@ class ReturnController
         $return = Database::fetchOne("
             SELECT 
                 sr.*,
-                s.sale_number, s.sale_date, s.customer_name, s.customer_phone,
+                s.sale_number, s.sale_date,
+                COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                COALESCE(pt.phone, s.customer_phone) AS customer_phone,
                 u.full_name AS created_by_name
             FROM sale_returns sr
             JOIN sales s ON s.id = sr.sale_id
+            LEFT JOIN parties pt ON pt.id = s.party_id
             JOIN users u ON u.id = sr.created_by
             WHERE sr.id = :id
         ", [':id' => $id]);

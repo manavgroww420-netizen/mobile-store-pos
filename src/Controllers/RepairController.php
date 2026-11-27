@@ -6,6 +6,7 @@ namespace AMH\Controllers;
 use AMH\Auth;
 use AMH\Authorization;
 use AMH\Database;
+use AMH\Party;
 use AMH\Security;
 use AMH\Financial;
 use AMH\AuditLogger;
@@ -211,8 +212,8 @@ class RepairController
         if ($search !== '') {
             $whereClauses[] = "(
                 r.repair_number LIKE :q1 OR 
-                r.customer_name LIKE :q2 OR 
-                r.customer_phone LIKE :q3 OR
+                COALESCE(pt.display_name, r.customer_name) LIKE :q2 OR 
+                COALESCE(pt.phone, r.customer_phone) LIKE :q3 OR
                 r.device_model LIKE :q4 OR
                 r.repair_description LIKE :q5
             )";
@@ -227,7 +228,7 @@ class RepairController
         $whereSql = !empty($whereClauses) ? "WHERE " . implode(" AND ", $whereClauses) : "";
 
         // Total count
-        $countSql = "SELECT COUNT(*) FROM repair_records r {$whereSql}";
+        $countSql = "SELECT COUNT(*) FROM repair_records r LEFT JOIN parties pt ON pt.id = r.party_id {$whereSql}";
         $totalItems = (int)Database::fetchColumn($countSql, $params);
         $totalPages = max(1, (int)ceil($totalItems / $perPage));
 
@@ -243,6 +244,7 @@ class RepairController
                 COALESCE(SUM(r.total_repair_cost), 0.00) AS total_cost,
                 COALESCE(SUM(CASE WHEN r.repair_type = 'CUSTOMER_SERVICE' THEN r.net_profit_contribution ELSE 0.00 END), 0.00) AS total_net_profit
             FROM repair_records r 
+            LEFT JOIN parties pt ON pt.id = r.party_id
             {$whereSql}
         ";
         $stats = Database::fetchOne($statsSql, $params) ?: [
@@ -263,6 +265,8 @@ class RepairController
         $sql = "
             SELECT 
                 r.*,
+                COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                COALESCE(pt.phone, r.customer_phone) AS customer_phone,
                 u.full_name AS created_by_name,
                 d.brand AS phone_brand,
                 {$dModelCol} AS phone_model,
@@ -270,6 +274,7 @@ class RepairController
                 {$prNameCol} AS phone_product_name
             FROM repair_records r
             JOIN users u ON r.created_by = u.id
+            LEFT JOIN parties pt ON pt.id = r.party_id
             LEFT JOIN phones p ON r.phone_id = p.id
             LEFT JOIN devices d ON p.device_id = d.id
             LEFT JOIN products pr ON p.product_id = pr.id
@@ -349,16 +354,21 @@ class RepairController
                 ['label' => '1 Year', 'days' => 365],
             ];
 
+        $preselectedPartyId = isset($_GET['party_id']) ? (int)$_GET['party_id'] : 0;
+        $preselectedParty   = $preselectedPartyId > 0 ? Party::findById($preselectedPartyId) : null;
+
         View::render('repairs/create_customer', [
             'pageTitle'         => 'New Customer Repair Record',
             'stockParts'        => $stockParts,
             'canViewCosts'      => $canViewCosts,
             'warrantyParts'     => $warrantyParts,
             'warrantyDurations' => $warrantyDurations,
+            'preselectedParty'  => $preselectedParty,
             'formData'     => [
                 'repair_date'    => date('Y-m-d'),
-                'customer_name'  => '',
-                'customer_phone' => '',
+                'party_id'       => $preselectedParty ? (int)$preselectedParty['id'] : 0,
+                'customer_name'  => $preselectedParty ? (string)$preselectedParty['display_name'] : '',
+                'customer_phone' => $preselectedParty ? (string)($preselectedParty['phone'] ?? '') : '',
                 'device_model'   => '',
                 'repair_description' => '',
                 'labour_amount'  => '0.00',
@@ -386,8 +396,20 @@ class RepairController
         }
 
         $repairDate     = trim($_POST['repair_date'] ?? date('Y-m-d'));
+        $partyIdInput   = (int)($_POST['party_id'] ?? 0);
         $customerName   = trim($_POST['customer_name'] ?? '');
         $customerPhone  = trim($_POST['customer_phone'] ?? '');
+        if ($partyIdInput > 0) {
+            $pRow = Party::findById($partyIdInput);
+            if ($pRow) {
+                if ($customerName === '') {
+                    $customerName = (string)$pRow['display_name'];
+                }
+                if ($customerPhone === '' && !empty($pRow['phone'])) {
+                    $customerPhone = (string)$pRow['phone'];
+                }
+            }
+        }
         $deviceModel    = trim($_POST['device_model'] ?? '');
         $description    = trim($_POST['repair_description'] ?? '');
         $labourAmountRaw = trim($_POST['labour_amount'] ?? '0.00');
@@ -511,7 +533,7 @@ class RepairController
         try {
             $repairId = 0;
             Database::transaction(function() use (
-                $repairDate, $customerName, $customerPhone, $deviceModel,
+                $repairDate, $partyIdInput, $customerName, $customerPhone, $deviceModel,
                 $description, $labourAmount, $amountCharged, $initialPayment,
                 $paymentMode, $transactionRef, $notes, $parsedParts, $userId, &$repairId
             ) {
@@ -582,41 +604,105 @@ class RepairController
                 $dateCode = date('Ymd', strtotime($repairDate));
                 $repairNumber = 'REP-' . $dateCode . '-' . strtoupper(bin2hex(random_bytes(2)));
 
+                // 3.5 Resolve or create Party ID if party_id column exists
+                $hasRepairPartyCol = false;
+                try {
+                    $rCols = Database::fetchAll("DESCRIBE repair_records");
+                    $hasRepairPartyCol = in_array('party_id', array_column($rCols, 'Field'), true);
+                } catch (\Throwable) {
+                    try {
+                        $rCols = Database::fetchAll("PRAGMA table_info(repair_records)");
+                        $hasRepairPartyCol = in_array('party_id', array_column($rCols, 'name'), true);
+                    } catch (\Throwable) {}
+                }
+
+                $resolvedPartyId = null;
+                if ($hasRepairPartyCol) {
+                    if ($partyIdInput > 0) {
+                        $resolvedPartyId = $partyIdInput;
+                        Party::touchRole($resolvedPartyId, 'customer');
+                    } elseif ($customerName !== '' || $customerPhone !== '') {
+                        $resolvedPartyId = Party::findOrCreate([
+                            'display_name' => $customerName !== '' ? $customerName : $customerPhone,
+                            'phone'        => $customerPhone,
+                            'is_customer'  => 1,
+                        ]);
+                    }
+                }
+
                 // 4. Insert repair record
-                Database::execute("
-                    INSERT INTO repair_records (
-                        repair_number, repair_type, phone_id,
-                        customer_name, customer_phone, device_model,
-                        repair_description, parts_cost, labour_amount,
-                        total_repair_cost, amount_charged, net_profit_contribution,
-                        payment_status, paid_amount, due_amount,
-                        repair_date, notes, created_by, created_at, updated_at
-                    ) VALUES (
-                        :rnum, 'CUSTOMER_SERVICE', NULL,
-                        :cname, :cphone, :model,
-                        :desc, :pcost, :lamt,
-                        :tcost, :acharge, :profit,
-                        :pstatus, :paid, :due,
-                        :rdate, :notes, :cby, NOW(), NOW()
-                    )
-                ", [
-                    ':rnum'    => $repairNumber,
-                    ':cname'   => $customerName,
-                    ':cphone'  => $customerPhone,
-                    ':model'   => $deviceModel,
-                    ':desc'    => $description,
-                    ':pcost'   => $totalPartsCost,
-                    ':lamt'    => $labourAmount,
-                    ':tcost'   => $totalRepairCost,
-                    ':acharge' => $amountCharged,
-                    ':profit'  => $netProfit,
-                    ':pstatus' => $paymentStatus,
-                    ':paid'    => $initialPayment,
-                    ':due'     => $dueAmount,
-                    ':rdate'   => $repairDate,
-                    ':notes'   => $notes !== '' ? $notes : null,
-                    ':cby'     => $userId,
-                ]);
+                if ($hasRepairPartyCol) {
+                    Database::execute("
+                        INSERT INTO repair_records (
+                            repair_number, repair_type, phone_id, party_id,
+                            customer_name, customer_phone, device_model,
+                            repair_description, parts_cost, labour_amount,
+                            total_repair_cost, amount_charged, net_profit_contribution,
+                            payment_status, paid_amount, due_amount,
+                            repair_date, notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :rnum, 'CUSTOMER_SERVICE', NULL, :pid,
+                            :cname, :cphone, :model,
+                            :desc, :pcost, :lamt,
+                            :tcost, :acharge, :profit,
+                            :pstatus, :paid, :due,
+                            :rdate, :notes, :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':rnum'    => $repairNumber,
+                        ':pid'     => $resolvedPartyId,
+                        ':cname'   => $customerName,
+                        ':cphone'  => $customerPhone,
+                        ':model'   => $deviceModel,
+                        ':desc'    => $description,
+                        ':pcost'   => $totalPartsCost,
+                        ':lamt'    => $labourAmount,
+                        ':tcost'   => $totalRepairCost,
+                        ':acharge' => $amountCharged,
+                        ':profit'  => $netProfit,
+                        ':pstatus' => $paymentStatus,
+                        ':paid'    => $initialPayment,
+                        ':due'     => $dueAmount,
+                        ':rdate'   => $repairDate,
+                        ':notes'   => $notes !== '' ? $notes : null,
+                        ':cby'     => $userId,
+                    ]);
+                } else {
+                    Database::execute("
+                        INSERT INTO repair_records (
+                            repair_number, repair_type, phone_id,
+                            customer_name, customer_phone, device_model,
+                            repair_description, parts_cost, labour_amount,
+                            total_repair_cost, amount_charged, net_profit_contribution,
+                            payment_status, paid_amount, due_amount,
+                            repair_date, notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :rnum, 'CUSTOMER_SERVICE', NULL,
+                            :cname, :cphone, :model,
+                            :desc, :pcost, :lamt,
+                            :tcost, :acharge, :profit,
+                            :pstatus, :paid, :due,
+                            :rdate, :notes, :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':rnum'    => $repairNumber,
+                        ':cname'   => $customerName,
+                        ':cphone'  => $customerPhone,
+                        ':model'   => $deviceModel,
+                        ':desc'    => $description,
+                        ':pcost'   => $totalPartsCost,
+                        ':lamt'    => $labourAmount,
+                        ':tcost'   => $totalRepairCost,
+                        ':acharge' => $amountCharged,
+                        ':profit'  => $netProfit,
+                        ':pstatus' => $paymentStatus,
+                        ':paid'    => $initialPayment,
+                        ':due'     => $dueAmount,
+                        ':rdate'   => $repairDate,
+                        ':notes'   => $notes !== '' ? $notes : null,
+                        ':cby'     => $userId,
+                    ]);
+                }
 
                 $repairId = (int)Database::lastInsertId();
 
@@ -1207,6 +1293,8 @@ class RepairController
         $repair = Database::fetchOne("
             SELECT 
                 r.*,
+                COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                COALESCE(pt.phone, r.customer_phone) AS customer_phone,
                 u.full_name AS created_by_name,
                 p.phone_type, p.purchase_cost AS phone_purchase_cost,
                 p.repair_cost AS phone_repair_cost, p.other_cost AS phone_other_cost,
@@ -1216,6 +1304,7 @@ class RepairController
                 {$prNameCol} AS phone_product_name
             FROM repair_records r
             JOIN users u ON r.created_by = u.id
+            LEFT JOIN parties pt ON pt.id = r.party_id
             LEFT JOIN phones p ON r.phone_id = p.id
             LEFT JOIN devices d ON p.device_id = d.id
             LEFT JOIN products pr ON p.product_id = pr.id
@@ -1281,7 +1370,12 @@ class RepairController
 
         $id = (int)($params['id'] ?? 0);
         $repair = Database::fetchOne("
-            SELECT * FROM repair_records WHERE id = :id
+            SELECT r.*,
+                   COALESCE(pt.display_name, r.customer_name) AS customer_name,
+                   COALESCE(pt.phone, r.customer_phone) AS customer_phone
+            FROM repair_records r
+            LEFT JOIN parties pt ON pt.id = r.party_id
+            WHERE r.id = :id
         ", [':id' => $id]);
 
         if (!$repair) {

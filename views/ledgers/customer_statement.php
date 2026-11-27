@@ -41,10 +41,19 @@
                 </div>
             </div>
             <div class="col-md-5 text-md-end mt-3 mt-md-0">
-                <div class="text-xs text-uppercase text-muted font-weight-bold">Current Net Balance Due</div>
+                <div class="text-xs text-uppercase text-muted font-weight-bold">Customer Receivable Due</div>
                 <div class="display-6 font-weight-bold <?= (float)$customer['total_due'] > 0 ? 'text-danger' : 'text-success' ?>">
                     ₹ <?= number_format((float)$customer['total_due'], 2) ?>
                 </div>
+                <?php if (!empty($customer['party_balances']) && (float)$customer['party_balances']['payable'] > 0): ?>
+                    <div class="small text-muted mt-1">
+                        Supplier Payable: <strong class="text-danger">₹ <?= number_format((float)$customer['party_balances']['payable'], 2) ?></strong> &bull;
+                        Net Party Balance: <strong>₹ <?= number_format((float)$customer['party_balances']['net'], 2) ?></strong>
+                        <?php if (!empty($customer['party_id'])): ?>
+                            (<a href="/ledgers/vendors/<?= (int)$customer['party_id'] ?>">View Payable Statement</a>)
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
                 <?php if ((float)$customer['total_due'] <= 0.00): ?>
                     <span class="badge bg-success">ACCOUNT FULLY SETTLED</span>
                 <?php else: ?>

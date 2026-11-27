@@ -46,6 +46,12 @@ $currentUri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
                 </a>
             </li>
             <li class="nav-item">
+                <a href="/customers" class="nav-link <?= (str_starts_with($currentUri, '/customers') && !str_starts_with($currentUri, '/ledgers/customers')) ? 'active' : '' ?>">
+                    <span class="nav-icon">&#128100;</span>
+                    <span>Customers</span>
+                </a>
+            </li>
+            <li class="nav-item">
                 <a href="/ledgers/customers" class="nav-link <?= str_starts_with($currentUri, '/ledgers/customers') ? 'active' : '' ?>">
                     <span class="nav-icon">&#128214;</span>
                     <span>Customer Khata (Udhar)</span>
@@ -104,7 +110,7 @@ $currentUri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
             <li class="nav-item">
                 <a href="/vendors" class="nav-link <?= (str_starts_with($currentUri, '/vendors') && !str_starts_with($currentUri, '/ledgers/vendors')) ? 'active' : '' ?>">
                     <span class="nav-icon">&#127970;</span>
-                    <span>10. Vendors</span>
+                    <span>10. Vendors / Suppliers</span>
                 </a>
             </li>
             <li class="nav-item">
