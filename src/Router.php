@@ -97,7 +97,7 @@ class Router
 
         // Normalize leading and trailing slashes
         $path = '/' . trim($path, '/');
-        if ($path === '//') {
+        if ($path === '//' || $path === '/index.php' || $path === '/index.html') {
             $path = '/';
         }
 

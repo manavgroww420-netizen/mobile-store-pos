@@ -2,6 +2,8 @@
 # MOBILE STORE POS — Apache Public Directory Configuration
 # ==============================================================================
 
+DirectoryIndex index.php
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 

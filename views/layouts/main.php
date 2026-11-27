@@ -15,8 +15,8 @@ use AMH\View;
     <title><?= e($pageTitle ?? 'Management System') ?> — <?= e($appName ?? 'Mobile Hub POS') ?></title>
     
     <!-- Core Application Styling -->
-    <link rel="stylesheet" href="/assets/css/app.css">
-    <link rel="stylesheet" href="/assets/css/components.css">
+    <link rel="stylesheet" href="/assets/css/app.css?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/css/app.css') ?: time() ?>">
+    <link rel="stylesheet" href="/assets/css/components.css?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/css/components.css') ?: time() ?>">
 </head>
 <body>
     <div class="app-layout">
@@ -72,8 +72,8 @@ use AMH\View;
     </div>
 
     <!-- Client-Side Foundation Utilities -->
-    <script src="/assets/js/app.js"></script>
-    <script src="/assets/js/scanner.js"></script>
+    <script src="/assets/js/app.js?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/js/app.js') ?: time() ?>"></script>
+    <script src="/assets/js/scanner.js?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/js/scanner.js') ?: time() ?>"></script>
 
     <?php
     $idleTimeoutSec = \AMH\Auth::check() ? \AMH\Auth::getIdleTimeoutSeconds() : 0;

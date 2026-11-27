@@ -192,6 +192,10 @@ Router::post('/logout', [AuthController::class, 'logout']);
 
 // --- Protected Core Home / Executive Command Center (Prompt 12) ---
 Router::get('/', [DashboardController::class, 'index']);
+Router::get('/index.php', [DashboardController::class, 'index']);
+Router::get('/index.html', function() {
+    Security::safeRedirect('/');
+});
 Router::get('/dashboard', [DashboardController::class, 'index']);
 
 Router::get('/foundation', function() use ($config) {

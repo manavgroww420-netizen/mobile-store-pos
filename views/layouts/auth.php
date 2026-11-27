@@ -17,8 +17,8 @@ use AMH\View;
     <title><?= e($pageTitle ?? 'Login') ?> — <?= e($appName ?? 'Mobile Hub POS') ?></title>
     
     <!-- Core Application Styling -->
-    <link rel="stylesheet" href="/assets/css/app.css">
-    <link rel="stylesheet" href="/assets/css/components.css">
+    <link rel="stylesheet" href="/assets/css/app.css?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/css/app.css') ?: time() ?>">
+    <link rel="stylesheet" href="/assets/css/components.css?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/css/components.css') ?: time() ?>">
     <style>
         .auth-wrapper {
             display: flex;
@@ -96,6 +96,6 @@ use AMH\View;
     </div>
 
     <!-- Client-Side Utilities -->
-    <script src="/assets/js/app.js"></script>
+    <script src="/assets/js/app.js?v=<?= @filemtime(AMH_PUBLIC_PATH . '/assets/js/app.js') ?: time() ?>"></script>
 </body>
 </html>
