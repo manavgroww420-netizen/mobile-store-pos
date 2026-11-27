@@ -57,8 +57,8 @@ ON DUPLICATE KEY UPDATE `description` = VALUES(`description`), `is_active` = VAL
 -- and update the password_hash column for username 'admin'.
 -- ----------------------------------------------------------------------------
 INSERT INTO `users` (`id`, `username`, `password_hash`, `full_name`, `role`, `is_active`) VALUES
-(1, 'admin', '$2b$12$AkoFAXA0REjlXxZRycTsY.LQeU4Y3B9/H4O.n4RaOEcLJbPeB8oFi', 'Store Administrator (Owner)', 'OWNER', 1)
-ON DUPLICATE KEY UPDATE `role` = 'OWNER', `is_active` = 1;
+(1, 'admin', '$2y$10$.v2JwTF6jwcJThU/F/RbyuTm/csHJyOM8zE7xv5DSoeSnbRrzZ1Xq', 'Store Administrator (Owner)', 'OWNER', 1)
+ON DUPLICATE KEY UPDATE `password_hash` = VALUES(`password_hash`), `role` = 'OWNER', `is_active` = 1;
 
 -- ----------------------------------------------------------------------------
 -- 4. Grant Full System Privileges to Initial Administrator
