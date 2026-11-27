@@ -9,8 +9,11 @@ $currentUri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 ?>
 <aside class="app-sidebar">
     <div class="sidebar-header">
-        <div class="sidebar-brand">
-            <span><?= e($appName ?? 'Mobile Hub POS') ?></span>
+        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
+            <div class="sidebar-brand">
+                <span><?= e($appName ?? 'Mobile Hub POS') ?></span>
+            </div>
+            <button type="button" id="sidebar-close" class="sidebar-close-btn" aria-label="Close Navigation" title="Close Menu">&times;</button>
         </div>
         <div class="sidebar-tagline"><?= e($appTagline ?? 'Mobile Store & Inventory') ?></div>
     </div>

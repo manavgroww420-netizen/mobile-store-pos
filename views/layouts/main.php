@@ -20,6 +20,9 @@ use AMH\View;
 </head>
 <body>
     <div class="app-layout">
+        <!-- Mobile Sidebar Overlay Backdrop -->
+        <div id="sidebar-overlay" class="sidebar-overlay"></div>
+
         <!-- Reusable Navigation Sidebar -->
         <?= View::partial('sidebar', get_defined_vars()) ?>
 
@@ -38,6 +41,33 @@ use AMH\View;
 
             <!-- Reusable Application Footer -->
             <?= View::partial('footer', get_defined_vars()) ?>
+
+            <!-- Mobile Quick Bottom Action Bar -->
+            <?php
+            $navPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+            ?>
+            <nav class="mobile-bottom-bar" aria-label="Quick mobile navigation">
+                <a href="/" class="bottom-bar-item <?= ($navPath === '/' || $navPath === '' || $navPath === '/dashboard') ? 'active' : '' ?>">
+                    <span class="bottom-bar-icon">&#9638;</span>
+                    <span class="bottom-bar-label">Home</span>
+                </a>
+                <a href="/sales/create" class="bottom-bar-item <?= (str_starts_with($navPath, '/sales/create')) ? 'active' : '' ?>">
+                    <span class="bottom-bar-icon highlight">&#128722;</span>
+                    <span class="bottom-bar-label">+ Sale</span>
+                </a>
+                <a href="/repairs" class="bottom-bar-item <?= (str_starts_with($navPath, '/repairs')) ? 'active' : '' ?>">
+                    <span class="bottom-bar-icon">&#128295;</span>
+                    <span class="bottom-bar-label">Repairs</span>
+                </a>
+                <a href="/inventory" class="bottom-bar-item <?= (str_starts_with($navPath, '/inventory')) ? 'active' : '' ?>">
+                    <span class="bottom-bar-icon">&#128230;</span>
+                    <span class="bottom-bar-label">Stock</span>
+                </a>
+                <button type="button" class="bottom-bar-item bottom-bar-menu-btn" id="bottom-bar-toggle">
+                    <span class="bottom-bar-icon">&#9776;</span>
+                    <span class="bottom-bar-label">Menu</span>
+                </button>
+            </nav>
         </div>
     </div>
 
