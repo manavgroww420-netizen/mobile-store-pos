@@ -184,6 +184,304 @@ Router::get('/api/scanner/lookup', function () {
     echo json_encode(['found' => false]);
 });
 
+// --- Phase D JSON APIs: Parties, Quick Product, and IMEI Lookup ---
+Router::post('/api/parties/quick-create', function () {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!Auth::check()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'Authentication required.']);
+        return;
+    }
+
+    $input = $_POST;
+    if (empty($input)) {
+        $raw = file_get_contents('php://input');
+        $decoded = $raw ? json_decode($raw, true) : null;
+        if (is_array($decoded)) {
+            $input = $decoded;
+        }
+    }
+
+    $csrf = $input['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+    if (!Security::validateCsrfToken(is_string($csrf) ? $csrf : null)) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'Invalid CSRF token.']);
+        return;
+    }
+
+    $allowed = Authorization::hasPermission('perform_sales')
+        || Authorization::hasPermission('manage_purchases')
+        || Authorization::hasPermission('manage_repairs')
+        || Authorization::hasPermission('buy_used_phones')
+        || Authorization::hasPermission('manage_inventory')
+        || Authorization::hasPermission('manage_vendors');
+    if (!$allowed) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'Permission denied.']);
+        return;
+    }
+
+    $displayName  = trim((string)($input['display_name'] ?? ''));
+    $phone        = trim((string)($input['phone'] ?? ''));
+    $businessName = trim((string)($input['business_name'] ?? ''));
+    $isCustomer   = isset($input['is_customer']) ? ((int)$input['is_customer'] ? 1 : 0) : 1;
+    $isSupplier   = isset($input['is_supplier']) ? ((int)$input['is_supplier'] ? 1 : 0) : 0;
+
+    if ($displayName === '' || strlen($displayName) > 120) {
+        http_response_code(422);
+        echo json_encode(['ok' => false, 'error' => 'Party name is required (max 120 chars).']);
+        return;
+    }
+    if ($phone !== '' && !Security::validatePhone($phone)) {
+        http_response_code(422);
+        echo json_encode(['ok' => false, 'error' => 'Phone must be 10 to 15 digits.']);
+        return;
+    }
+
+    try {
+        $partyId = \AMH\Party::findOrCreate([
+            'display_name'  => $displayName,
+            'business_name' => $businessName !== '' ? $businessName : null,
+            'phone'         => $phone !== '' ? $phone : null,
+            'is_customer'   => $isCustomer,
+            'is_supplier'   => $isSupplier,
+        ]);
+        $party = \AMH\Party::findById($partyId);
+        $party['balances'] = \AMH\Party::balances($partyId);
+        echo json_encode(['ok' => true, 'party' => $party]);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['ok' => false, 'error' => 'Failed to create party: ' . $e->getMessage()]);
+    }
+});
+
+Router::get('/api/parties/search', function () {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!Auth::check()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'Authentication required.']);
+        return;
+    }
+
+    $q    = trim((string)($_GET['q'] ?? ''));
+    $role = isset($_GET['role']) && $_GET['role'] !== '' ? strtolower(trim((string)$_GET['role'])) : null;
+    if (!in_array($role, ['customer', 'supplier', null], true)) {
+        $role = null;
+    }
+
+    if (mb_strlen($q) < 2) {
+        echo json_encode(['ok' => true, 'parties' => []]);
+        return;
+    }
+
+    $matches = \AMH\Party::search($q, $role, 10);
+    $out = [];
+    foreach ($matches as $m) {
+        $pid = (int)$m['id'];
+        $bal = \AMH\Party::balances($pid);
+        $out[] = [
+            'id'            => $pid,
+            'display_name'  => $m['display_name'],
+            'business_name' => $m['business_name'],
+            'phone'         => $m['phone'],
+            'is_customer'   => (int)$m['is_customer'],
+            'is_supplier'   => (int)$m['is_supplier'],
+            'balances'      => $bal,
+        ];
+    }
+
+    echo json_encode(['ok' => true, 'parties' => $out]);
+});
+
+Router::post('/api/products/quick-create', function () {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!Auth::check()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'Authentication required.']);
+        return;
+    }
+
+    $input = $_POST;
+    if (empty($input)) {
+        $raw = file_get_contents('php://input');
+        $decoded = $raw ? json_decode($raw, true) : null;
+        if (is_array($decoded)) {
+            $input = $decoded;
+        }
+    }
+
+    $csrf = $input['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+    if (!Security::validateCsrfToken(is_string($csrf) ? $csrf : null)) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'Invalid CSRF token.']);
+        return;
+    }
+
+    $allowed = Authorization::hasPermission('manage_catalog')
+        || Authorization::hasPermission('manage_inventory')
+        || Authorization::hasPermission('manage_purchases')
+        || Authorization::hasPermission('buy_used_phones');
+    if (!$allowed) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'Permission denied.']);
+        return;
+    }
+
+    $brand     = trim((string)($input['brand'] ?? ''));
+    $modelName = trim((string)($input['model_name'] ?? ''));
+    $itemType  = strtoupper(trim((string)($input['item_type'] ?? 'SERIALIZED_PHONE')));
+    if (!in_array($itemType, ['SERIALIZED_PHONE', 'ACCESSORY'], true)) {
+        $itemType = 'SERIALIZED_PHONE';
+    }
+    $categoryId = (int)($input['category_id'] ?? 0);
+    $sku        = trim((string)($input['sku'] ?? ''));
+    $barcode    = trim((string)($input['barcode'] ?? ''));
+    $variant    = trim((string)($input['variant_name'] ?? ''));
+    $salePrice  = isset($input['default_sale_price']) && $input['default_sale_price'] !== '' ? (float)$input['default_sale_price'] : null;
+
+    if ($brand === '' || $modelName === '') {
+        http_response_code(422);
+        echo json_encode(['ok' => false, 'error' => 'Brand and Model Name are required.']);
+        return;
+    }
+
+    if ($categoryId <= 0) {
+        $catRow = Database::fetchOne("SELECT id FROM categories WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+        $categoryId = $catRow ? (int)$catRow['id'] : 1;
+    }
+
+    if ($sku === '') {
+        $prefix = strtoupper(preg_replace('/[^A-Z0-9]/', '', substr($brand, 0, 4))) ?: 'SKU';
+        $sku = $prefix . '-' . strtoupper(bin2hex(random_bytes(3)));
+    }
+
+    $dupSku = Database::fetchOne("SELECT id FROM products WHERE sku = :sku LIMIT 1", [':sku' => $sku]);
+    if ($dupSku) {
+        http_response_code(422);
+        echo json_encode(['ok' => false, 'error' => "SKU '{$sku}' already exists."]);
+        return;
+    }
+
+    if ($barcode !== '') {
+        $dupBar = Database::fetchOne("SELECT id FROM products WHERE barcode = :bc LIMIT 1", [':bc' => $barcode]);
+        if ($dupBar) {
+            http_response_code(422);
+            echo json_encode(['ok' => false, 'error' => "Barcode '{$barcode}' already exists."]);
+            return;
+        }
+    }
+
+    try {
+        $prodId = Database::transaction(function () use ($categoryId, $itemType, $sku, $barcode, $brand, $modelName, $variant, $salePrice) {
+            Database::execute("
+                INSERT INTO products (
+                    category_id, item_type, sku, barcode, brand, model_name,
+                    variant_name, default_sale_price, is_active, created_at, updated_at
+                ) VALUES (
+                    :cid, :itype, :sku, :bc, :brand, :model,
+                    :var, :price, 1, NOW(), NOW()
+                )
+            ", [
+                ':cid'   => $categoryId,
+                ':itype' => $itemType,
+                ':sku'   => $sku,
+                ':bc'    => $barcode !== '' ? $barcode : null,
+                ':brand' => $brand,
+                ':model' => $modelName,
+                ':var'   => $variant !== '' ? $variant : null,
+                ':price' => $salePrice !== null ? \AMH\Financial::toDecimal($salePrice) : null,
+            ]);
+            $newId = (int)Database::lastInsertId();
+            if ($itemType === 'ACCESSORY') {
+                Database::execute("
+                    INSERT INTO inventory_stock (product_id, quantity, avg_unit_cost, updated_at)
+                    VALUES (:pid, 0, 0.00, NOW())
+                ", [':pid' => $newId]);
+            }
+            \AMH\AuditLogger::log('PRODUCT_CREATED', 'products', $newId, null, [
+                'sku'        => $sku,
+                'brand'      => $brand,
+                'model_name' => $modelName,
+                'item_type'  => $itemType,
+            ], "Quick-created product {$brand} {$modelName} ({$sku})");
+            return $newId;
+        });
+
+        $product = Database::fetchOne("SELECT id, category_id, item_type, sku, barcode, brand, model_name, variant_name, default_sale_price FROM products WHERE id = :id", [':id' => $prodId]);
+        echo json_encode(['ok' => true, 'product' => $product]);
+    } catch (\Throwable $e) {
+        http_response_code(422);
+        echo json_encode(['ok' => false, 'error' => 'Could not create product: ' . $e->getMessage()]);
+    }
+});
+
+Router::get('/api/phones/by-imei', function () {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!Auth::check()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'error' => 'Authentication required.']);
+        return;
+    }
+
+    $imei = trim((string)($_GET['imei'] ?? ''));
+    if ($imei === '') {
+        echo json_encode(['ok' => true, 'found' => false]);
+        return;
+    }
+
+    $row = Database::fetchOne("
+        SELECT d.id AS device_id, d.imei_1, d.imei_2, d.serial_number,
+               ph.id AS phone_id, ph.product_id, ph.phone_type, ph.status,
+               ph.ram, ph.storage, ph.color, ph.expected_sale_price,
+               pr.brand, pr.model_name
+        FROM devices d
+        LEFT JOIN phones ph ON ph.id = d.active_phone_id
+        LEFT JOIN products pr ON pr.id = ph.product_id
+        WHERE d.imei_1 = :i1 OR d.imei_2 = :i2 OR d.serial_number = :sn
+        LIMIT 1
+    ", [':i1' => $imei, ':i2' => $imei, ':sn' => $imei]);
+
+    if (!$row) {
+        echo json_encode(['ok' => true, 'found' => false]);
+        return;
+    }
+
+    $lastSale = null;
+    if (!empty($row['phone_id'])) {
+        $lastSale = Database::fetchOne("
+            SELECT s.party_id, COALESCE(pt.display_name, s.customer_name) AS customer_name,
+                   COALESCE(pt.phone, s.customer_phone) AS customer_phone
+            FROM sale_items si
+            JOIN sales s ON s.id = si.sale_id
+            LEFT JOIN parties pt ON pt.id = s.party_id
+            WHERE si.phone_id = :pid AND s.is_voided = 0
+            ORDER BY s.id DESC
+            LIMIT 1
+        ", [':pid' => (int)$row['phone_id']]);
+    }
+
+    echo json_encode([
+        'ok'             => true,
+        'found'          => true,
+        'device_id'      => (int)$row['device_id'],
+        'phone_id'       => $row['phone_id'] ? (int)$row['phone_id'] : null,
+        'product_id'     => $row['product_id'] ? (int)$row['product_id'] : null,
+        'brand'          => $row['brand'] ?? null,
+        'model_name'     => $row['model_name'] ?? null,
+        'imei_1'         => $row['imei_1'],
+        'imei_2'         => $row['imei_2'],
+        'serial_number'  => $row['serial_number'],
+        'ram'            => $row['ram'],
+        'storage'        => $row['storage'],
+        'color'          => $row['color'],
+        'status'         => $row['status'],
+        'phone_type'     => $row['phone_type'],
+        'party_id'       => $lastSale && $lastSale['party_id'] ? (int)$lastSale['party_id'] : null,
+        'customer_name'  => $lastSale['customer_name'] ?? null,
+        'customer_phone' => $lastSale['customer_phone'] ?? null,
+    ]);
+});
+
 // --- Store Settings Routes (Owner Only) ---
 Router::get('/settings', [SettingsController::class, 'index']);
 Router::post('/settings', [SettingsController::class, 'update']);
