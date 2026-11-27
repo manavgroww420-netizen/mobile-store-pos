@@ -41,11 +41,15 @@ CREATE TABLE IF NOT EXISTS categories (
 
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_product_id INTEGER DEFAULT NULL,
     category_id INTEGER NOT NULL,
     brand TEXT NOT NULL,
     model_name TEXT NOT NULL,
+    variant_name TEXT DEFAULT NULL,
+    variant_attributes TEXT DEFAULT NULL,
     item_type TEXT NOT NULL,
     sku TEXT UNIQUE DEFAULT NULL,
+    barcode TEXT DEFAULT NULL,
     min_stock_alert INTEGER NOT NULL DEFAULT 2,
     default_sale_price REAL DEFAULT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -92,16 +96,20 @@ CREATE TABLE IF NOT EXISTS devices (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS vendors (
+CREATE TABLE IF NOT EXISTS parties (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    business_name TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    business_name TEXT DEFAULT NULL,
     contact_person TEXT DEFAULT NULL,
-    phone TEXT NOT NULL,
+    phone TEXT DEFAULT NULL,
+    phone_key TEXT UNIQUE DEFAULT NULL,
     alt_phone TEXT DEFAULT NULL,
     email TEXT DEFAULT NULL,
     address TEXT DEFAULT NULL,
     gstin TEXT DEFAULT NULL,
     notes TEXT DEFAULT NULL,
+    is_customer INTEGER NOT NULL DEFAULT 1,
+    is_supplier INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -121,7 +129,7 @@ CREATE TABLE IF NOT EXISTS purchases (
     created_by INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (vendor_id) REFERENCES vendors (id),
+    FOREIGN KEY (vendor_id) REFERENCES parties (id),
     FOREIGN KEY (created_by) REFERENCES users (id)
 );
 
@@ -150,6 +158,7 @@ CREATE TABLE IF NOT EXISTS phones (
     status TEXT NOT NULL DEFAULT 'IN_STOCK',
     acquisition_source TEXT NOT NULL,
     vendor_id INTEGER DEFAULT NULL,
+    seller_party_id INTEGER DEFAULT NULL,
     purchase_item_id INTEGER DEFAULT NULL,
     seller_name TEXT DEFAULT NULL,
     seller_phone TEXT DEFAULT NULL,
@@ -158,6 +167,8 @@ CREATE TABLE IF NOT EXISTS phones (
     seller_aadhaar_hash TEXT DEFAULT NULL,
     seller_aadhaar_encrypted TEXT DEFAULT NULL,
     seller_id_number_masked TEXT DEFAULT NULL,
+    seller_aadhaar_front_path TEXT DEFAULT NULL,
+    seller_aadhaar_back_path TEXT DEFAULT NULL,
     purchase_date TEXT NOT NULL,
     purchase_cost REAL NOT NULL,
     repair_cost REAL NOT NULL DEFAULT 0.00,
@@ -171,7 +182,8 @@ CREATE TABLE IF NOT EXISTS phones (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (device_id) REFERENCES devices (id),
     FOREIGN KEY (product_id) REFERENCES products (id),
-    FOREIGN KEY (vendor_id) REFERENCES vendors (id),
+    FOREIGN KEY (vendor_id) REFERENCES parties (id),
+    FOREIGN KEY (seller_party_id) REFERENCES parties (id),
     FOREIGN KEY (purchase_item_id) REFERENCES purchase_items (id),
     FOREIGN KEY (created_by) REFERENCES users (id)
 );
@@ -194,6 +206,9 @@ CREATE TABLE IF NOT EXISTS sales (
     sale_number TEXT NOT NULL UNIQUE,
     sale_date TEXT NOT NULL,
     sale_time TEXT NOT NULL,
+    sale_party_type TEXT NOT NULL DEFAULT 'CUSTOMER',
+    vendor_id INTEGER DEFAULT NULL,
+    party_id INTEGER DEFAULT NULL,
     customer_name TEXT DEFAULT NULL,
     customer_phone TEXT DEFAULT NULL,
     subtotal_amount REAL NOT NULL,
@@ -212,6 +227,7 @@ CREATE TABLE IF NOT EXISTS sales (
     created_by INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (party_id) REFERENCES parties (id),
     FOREIGN KEY (created_by) REFERENCES users (id),
     FOREIGN KEY (voided_by) REFERENCES users (id)
 );
@@ -279,6 +295,7 @@ CREATE TABLE IF NOT EXISTS repair_records (
     repair_number TEXT NOT NULL UNIQUE,
     repair_type TEXT NOT NULL,
     phone_id INTEGER DEFAULT NULL,
+    party_id INTEGER DEFAULT NULL,
     customer_name TEXT DEFAULT NULL,
     customer_phone TEXT DEFAULT NULL,
     device_model TEXT DEFAULT NULL,
@@ -297,6 +314,7 @@ CREATE TABLE IF NOT EXISTS repair_records (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (phone_id) REFERENCES phones (id),
+    FOREIGN KEY (party_id) REFERENCES parties (id),
     FOREIGN KEY (created_by) REFERENCES users (id)
 );
 
@@ -328,8 +346,30 @@ CREATE TABLE IF NOT EXISTS payments (
     notes TEXT DEFAULT NULL,
     received_by INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (vendor_id) REFERENCES vendors (id),
+    FOREIGN KEY (vendor_id) REFERENCES parties (id),
     FOREIGN KEY (received_by) REFERENCES users (id)
+);
+
+CREATE TABLE IF NOT EXISTS store_settings (
+    setting_key TEXT NOT NULL PRIMARY KEY,
+    setting_value TEXT DEFAULT NULL,
+    setting_group TEXT NOT NULL DEFAULT 'general',
+    label TEXT NOT NULL,
+    field_type TEXT NOT NULL DEFAULT 'text',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS repair_warranties (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repair_id INTEGER NOT NULL,
+    part_name TEXT NOT NULL,
+    duration_label TEXT NOT NULL,
+    duration_days INTEGER NOT NULL DEFAULT 0,
+    start_date TEXT NOT NULL,
+    expiry_date TEXT DEFAULT NULL,
+    notes TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (repair_id) REFERENCES repair_records (id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (

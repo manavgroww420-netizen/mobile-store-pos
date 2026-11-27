@@ -73,6 +73,12 @@ class Settings
                 'label' => 'Staff Auto-Timeout (Minutes of Inactivity, 0 = Disabled)',
                 'type'  => 'number',
             ],
+            'kyc_required_for_vendors' => [
+                'value' => '0',
+                'group' => 'security',
+                'label' => 'Require Aadhaar KYC when buying used phones from business dealers/vendors',
+                'type'  => 'boolean',
+            ],
             'warranty_parts' => [
                 'value' => json_encode([
                     'Battery',

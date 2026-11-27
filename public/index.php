@@ -29,6 +29,7 @@ defined('AMH_LOGS_PATH') or define('AMH_LOGS_PATH', AMH_STORAGE_PATH . DIRECTORY
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'ErrorHandler.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Database.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Settings.php';
+require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Party.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Security.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'Financial.php';
 require_once AMH_SRC_PATH . DIRECTORY_SEPARATOR . 'RateLimiter.php';

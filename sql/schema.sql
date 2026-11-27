@@ -74,11 +74,15 @@ CREATE TABLE IF NOT EXISTS `categories` (
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `products` (
     `id` INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    `parent_product_id` INT UNSIGNED DEFAULT NULL,
     `category_id` INT UNSIGNED NOT NULL,
     `brand` VARCHAR(100) NOT NULL,
     `model_name` VARCHAR(150) NOT NULL,
+    `variant_name` VARCHAR(150) DEFAULT NULL,
+    `variant_attributes` TEXT DEFAULT NULL,
     `item_type` ENUM('SERIALIZED_PHONE', 'ACCESSORY') NOT NULL,
     `sku` VARCHAR(50) DEFAULT NULL,
+    `barcode` VARCHAR(100) DEFAULT NULL,
     `min_stock_alert` INT UNSIGNED NOT NULL DEFAULT 2,
     `default_sale_price` DECIMAL(12,2) DEFAULT NULL,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
@@ -88,6 +92,8 @@ CREATE TABLE IF NOT EXISTS `products` (
     CONSTRAINT `fk_products_category` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     INDEX `idx_products_category` (`category_id`),
     INDEX `idx_products_lookup` (`brand`, `model_name`, `item_type`),
+    INDEX `idx_products_barcode` (`barcode`),
+    INDEX `idx_products_parent` (`parent_product_id`),
     INDEX `idx_products_active` (`is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -159,25 +165,31 @@ CREATE TABLE IF NOT EXISTS `devices` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 9. Table: vendors
--- Purpose: Supplier and wholesale distributor directory.
+-- 9. Table: parties
+-- Purpose: Unified directory for customers, suppliers, dealers, and dual-role parties.
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `vendors` (
+CREATE TABLE IF NOT EXISTS `parties` (
     `id` INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    `business_name` VARCHAR(150) NOT NULL,
+    `display_name` VARCHAR(150) NOT NULL,
+    `business_name` VARCHAR(150) DEFAULT NULL,
     `contact_person` VARCHAR(100) DEFAULT NULL,
-    `phone` VARCHAR(20) NOT NULL,
+    `phone` VARCHAR(20) DEFAULT NULL,
+    `phone_key` CHAR(10) DEFAULT NULL,
     `alt_phone` VARCHAR(20) DEFAULT NULL,
     `email` VARCHAR(100) DEFAULT NULL,
     `address` TEXT DEFAULT NULL,
     `gstin` VARCHAR(20) DEFAULT NULL,
     `notes` TEXT DEFAULT NULL,
+    `is_customer` TINYINT(1) NOT NULL DEFAULT 1,
+    `is_supplier` TINYINT(1) NOT NULL DEFAULT 0,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX `idx_vendors_phone` (`phone`),
-    INDEX `idx_vendors_business_name` (`business_name`),
-    INDEX `idx_vendors_active` (`is_active`)
+    CONSTRAINT `uq_parties_phone_key` UNIQUE (`phone_key`),
+    INDEX `idx_parties_phone` (`phone`),
+    INDEX `idx_parties_display_name` (`display_name`),
+    INDEX `idx_parties_business_name` (`business_name`),
+    INDEX `idx_parties_roles` (`is_customer`, `is_supplier`, `is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -199,7 +211,7 @@ CREATE TABLE IF NOT EXISTS `purchases` (
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT `uq_purchases_number` UNIQUE (`purchase_number`),
-    CONSTRAINT `fk_purchases_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `vendors` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_purchases_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_purchases_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_purchases_amounts` CHECK (`total_amount` >= 0.00 AND `paid_amount` >= 0.00 AND `due_amount` >= 0.00),
     INDEX `idx_purchases_vendor_date` (`vendor_id`, `purchase_date`),
@@ -245,6 +257,7 @@ CREATE TABLE IF NOT EXISTS `phones` (
     `status` ENUM('IN_STOCK', 'SOLD', 'RETURNED_TO_VENDOR', 'SCRAPPED') NOT NULL DEFAULT 'IN_STOCK',
     `acquisition_source` ENUM('VENDOR_PURCHASE', 'CUSTOMER_BUYBACK') NOT NULL,
     `vendor_id` INT UNSIGNED DEFAULT NULL,
+    `seller_party_id` INT UNSIGNED DEFAULT NULL,
     `purchase_item_id` BIGINT UNSIGNED DEFAULT NULL,
     -- Seller Identification & Aadhaar Privacy Protection
     `seller_name` VARCHAR(100) DEFAULT NULL,
@@ -254,6 +267,8 @@ CREATE TABLE IF NOT EXISTS `phones` (
     `seller_aadhaar_hash` CHAR(64) DEFAULT NULL,
     `seller_aadhaar_encrypted` TEXT DEFAULT NULL,
     `seller_id_number_masked` VARCHAR(50) DEFAULT NULL,
+    `seller_aadhaar_front_path` VARCHAR(255) DEFAULT NULL,
+    `seller_aadhaar_back_path` VARCHAR(255) DEFAULT NULL,
     -- Financial Cost Basis Formulation
     `purchase_date` DATE NOT NULL,
     `purchase_cost` DECIMAL(12,2) NOT NULL,
@@ -269,7 +284,8 @@ CREATE TABLE IF NOT EXISTS `phones` (
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT `fk_phones_device` FOREIGN KEY (`device_id`) REFERENCES `devices` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_phones_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-    CONSTRAINT `fk_phones_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `vendors` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_phones_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_phones_seller_party` FOREIGN KEY (`seller_party_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_phones_purchase_item` FOREIGN KEY (`purchase_item_id`) REFERENCES `purchase_items` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_phones_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_phones_costs` CHECK (`purchase_cost` >= 0.00 AND `repair_cost` >= 0.00 AND `other_cost` >= 0.00),
@@ -278,6 +294,7 @@ CREATE TABLE IF NOT EXISTS `phones` (
     INDEX `idx_phones_status` (`status`),
     INDEX `idx_phones_type_status` (`phone_type`, `status`),
     INDEX `idx_phones_product` (`product_id`),
+    INDEX `idx_phones_seller_party` (`seller_party_id`),
     INDEX `idx_phones_seller_phone` (`seller_phone`),
     INDEX `idx_phones_aadhaar_hash` (`seller_aadhaar_hash`),
     INDEX `idx_phones_sale_item` (`sale_item_id`)
@@ -320,6 +337,9 @@ CREATE TABLE IF NOT EXISTS `sales` (
     `sale_number` VARCHAR(50) NOT NULL,
     `sale_date` DATE NOT NULL,
     `sale_time` TIME NOT NULL,
+    `sale_party_type` ENUM('CUSTOMER', 'VENDOR') NOT NULL DEFAULT 'CUSTOMER',
+    `vendor_id` INT UNSIGNED DEFAULT NULL,
+    `party_id` INT UNSIGNED DEFAULT NULL,
     `customer_name` VARCHAR(100) DEFAULT NULL,
     `customer_phone` VARCHAR(20) DEFAULT NULL,
     `subtotal_amount` DECIMAL(12,2) NOT NULL,
@@ -340,11 +360,14 @@ CREATE TABLE IF NOT EXISTS `sales` (
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT `uq_sales_number` UNIQUE (`sale_number`),
+    CONSTRAINT `fk_sales_party` FOREIGN KEY (`party_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_sales_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_sales_voided_by` FOREIGN KEY (`voided_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_sales_final_total` CHECK (`final_total_amount` = `subtotal_amount` - `discount_amount`),
     CONSTRAINT `chk_sales_gross_profit` CHECK (`gross_profit` = `final_total_amount` - `total_cost_basis`),
     INDEX `idx_sales_date` (`sale_date`),
+    INDEX `idx_sales_party` (`party_id`),
+    INDEX `idx_sales_vendor` (`vendor_id`),
     INDEX `idx_sales_customer_phone` (`customer_phone`),
     INDEX `idx_sales_payment_status` (`payment_status`),
     INDEX `idx_sales_voided` (`is_voided`),
@@ -448,6 +471,7 @@ CREATE TABLE IF NOT EXISTS `repair_records` (
     `repair_number` VARCHAR(50) NOT NULL,
     `repair_type` ENUM('REFURBISHMENT', 'CUSTOMER_SERVICE') NOT NULL,
     `phone_id` BIGINT UNSIGNED DEFAULT NULL,
+    `party_id` INT UNSIGNED DEFAULT NULL,
     `customer_name` VARCHAR(100) DEFAULT NULL,
     `customer_phone` VARCHAR(20) DEFAULT NULL,
     `device_model` VARCHAR(100) DEFAULT NULL,
@@ -467,10 +491,12 @@ CREATE TABLE IF NOT EXISTS `repair_records` (
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT `uq_repairs_number` UNIQUE (`repair_number`),
     CONSTRAINT `fk_repairs_phone` FOREIGN KEY (`phone_id`) REFERENCES `phones` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_repairs_party` FOREIGN KEY (`party_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_repairs_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_repairs_cost` CHECK (`parts_cost` >= 0.00 AND `labour_amount` >= 0.00),
     CONSTRAINT `chk_repairs_total_cost` CHECK (`total_repair_cost` = `parts_cost` + `labour_amount`),
     INDEX `idx_repairs_phone` (`phone_id`),
+    INDEX `idx_repairs_party` (`party_id`),
     INDEX `idx_repairs_type_date` (`repair_type`, `repair_date`),
     INDEX `idx_repairs_customer_phone` (`customer_phone`),
     INDEX `idx_repairs_payment_status` (`payment_status`)
@@ -518,7 +544,7 @@ CREATE TABLE IF NOT EXISTS `payments` (
     `received_by` INT UNSIGNED NOT NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT `uq_payments_number` UNIQUE (`payment_number`),
-    CONSTRAINT `fk_payments_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `vendors` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `fk_payments_vendor` FOREIGN KEY (`vendor_id`) REFERENCES `parties` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `fk_payments_received_by` FOREIGN KEY (`received_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT `chk_payments_amount` CHECK (`amount` > 0.00),
     CONSTRAINT `chk_payments_ref_table` CHECK (`reference_table` IN ('sales', 'purchases', 'sale_returns', 'repair_records')),
@@ -580,25 +606,5 @@ CREATE TABLE IF NOT EXISTS `repair_warranties` (
     INDEX `idx_rw_expiry` (`expiry_date`),
     CONSTRAINT `fk_rw_repair` FOREIGN KEY (`repair_id`) REFERENCES `repair_records` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- V2 Columns on products, sales, and phones
-ALTER TABLE `products`
-    ADD COLUMN IF NOT EXISTS `parent_product_id` INT UNSIGNED DEFAULT NULL AFTER `id`,
-    ADD COLUMN IF NOT EXISTS `variant_name` VARCHAR(150) DEFAULT NULL AFTER `model_name`,
-    ADD COLUMN IF NOT EXISTS `variant_attributes` TEXT DEFAULT NULL AFTER `variant_name`,
-    ADD COLUMN IF NOT EXISTS `barcode` VARCHAR(100) DEFAULT NULL AFTER `sku`;
-
-CREATE INDEX IF NOT EXISTS `idx_products_barcode` ON `products` (`barcode`);
-CREATE INDEX IF NOT EXISTS `idx_products_parent` ON `products` (`parent_product_id`);
-
-ALTER TABLE `sales`
-    ADD COLUMN IF NOT EXISTS `sale_party_type` ENUM('CUSTOMER', 'VENDOR') NOT NULL DEFAULT 'CUSTOMER' AFTER `sale_time`,
-    ADD COLUMN IF NOT EXISTS `vendor_id` INT UNSIGNED DEFAULT NULL AFTER `sale_party_type`;
-
-CREATE INDEX IF NOT EXISTS `idx_sales_vendor` ON `sales` (`vendor_id`);
-
-ALTER TABLE `phones`
-    ADD COLUMN IF NOT EXISTS `seller_aadhaar_front_path` VARCHAR(255) DEFAULT NULL AFTER `seller_id_number_masked`,
-    ADD COLUMN IF NOT EXISTS `seller_aadhaar_back_path` VARCHAR(255) DEFAULT NULL AFTER `seller_aadhaar_front_path`;
 
 SET FOREIGN_KEY_CHECKS = 1;
