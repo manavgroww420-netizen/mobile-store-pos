@@ -167,20 +167,30 @@ class PhoneController
         Authorization::requirePermission('manage_inventory');
 
         $products = Database::fetchAll("
-            SELECT id, brand, model_name, default_sale_price 
+            SELECT id, brand, model_name, variant_name, default_sale_price 
             FROM products 
             WHERE item_type = 'SERIALIZED_PHONE' AND is_active = 1 
             ORDER BY brand ASC, model_name ASC
         ");
 
+        $vendors = Database::fetchAll("
+            SELECT id, display_name, business_name, phone, is_supplier
+            FROM parties
+            WHERE is_active = 1
+            ORDER BY is_supplier DESC, display_name ASC
+        ");
+
         View::render('phones/create_new', [
             'pageTitle'   => 'New Mobile Intake',
             'products'    => $products,
+            'vendors'     => $vendors,
             'formData'    => [
-                'purchase_date' => date('Y-m-d'),
-                'ram'           => '',
-                'storage'       => '',
-                'color'         => '',
+                'purchase_date'  => date('Y-m-d'),
+                'ram'            => '',
+                'storage'        => '',
+                'color'          => '',
+                'payment_option' => 'PAY_LATER',
+                'payment_mode'   => 'BANK_TRANSFER',
             ],
             'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
         ], 'main');
@@ -203,6 +213,7 @@ class PhoneController
         $productId         = (int)($_POST['product_id'] ?? 0);
         $imei1             = trim($_POST['imei_1'] ?? '');
         $imei2             = trim($_POST['imei_2'] ?? '');
+        $batchImeisRaw     = trim((string)($_POST['batch_imeis'] ?? ''));
         $serialNumber      = trim($_POST['serial_number'] ?? '');
         $ram               = trim($_POST['ram'] ?? '');
         $storage           = trim($_POST['storage'] ?? '');
@@ -210,6 +221,16 @@ class PhoneController
         $purchaseDate      = trim($_POST['purchase_date'] ?? date('Y-m-d'));
         $purchaseCostRaw   = trim($_POST['purchase_cost'] ?? '');
         $expectedSalePrice = isset($_POST['expected_sale_price']) && $_POST['expected_sale_price'] !== '' ? trim($_POST['expected_sale_price']) : null;
+        $vendorId          = (int)($_POST['vendor_id'] ?? 0);
+        $paymentOption     = strtoupper(trim((string)($_POST['payment_option'] ?? 'PAY_LATER')));
+        if (!in_array($paymentOption, ['PAID_NOW', 'PAY_LATER'], true)) {
+            $paymentOption = 'PAY_LATER';
+        }
+        $paymentMode       = strtoupper(trim((string)($_POST['payment_mode'] ?? 'BANK_TRANSFER')));
+        if (!in_array($paymentMode, ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER'], true)) {
+            $paymentMode = 'BANK_TRANSFER';
+        }
+        $transactionRef    = trim((string)($_POST['transaction_ref'] ?? ''));
 
         $errors = [];
 
@@ -224,22 +245,49 @@ class PhoneController
             $errors[] = 'Please select a valid serialized mobile phone model from the catalog.';
         }
 
-        // Validate IMEI 1
-        if ($imei1 === '') {
-            $errors[] = 'IMEI 1 is strictly mandatory.';
-        } elseif (!Security::validateImei($imei1, true)) {
-            $errors[] = 'IMEI 1 must be exactly 15 numeric digits and pass Luhn check-digit verification.';
+        $vendor = null;
+        if ($vendorId > 0) {
+            $vendor = Party::findById($vendorId);
+            if (!$vendor || (int)$vendor['is_active'] !== 1) {
+                $errors[] = 'Selected supplier / vendor is invalid or inactive.';
+            }
         }
 
-        // Validate IMEI 2 (optional)
-        if ($imei2 !== '') {
-            if (!Security::validateImei($imei2, true)) {
-                $errors[] = 'IMEI 2 must be exactly 15 numeric digits and pass Luhn check-digit verification.';
-            } elseif ($imei1 === $imei2) {
-                $errors[] = 'IMEI 2 cannot be identical to IMEI 1.';
+        // Parse single IMEI vs multi-IMEI batch
+        $batchList = [];
+        if ($batchImeisRaw !== '') {
+            $tokens = preg_split('/[\s,;]+/', $batchImeisRaw, -1, PREG_SPLIT_NO_EMPTY);
+            foreach ($tokens as $tok) {
+                $tok = trim($tok);
+                if (!Security::validateImei($tok, true)) {
+                    $errors[] = "Batch IMEI '{$tok}' must be 15 numeric digits and pass Luhn verification.";
+                } elseif (in_array($tok, $batchList, true)) {
+                    $errors[] = "Duplicate IMEI '{$tok}' in batch list.";
+                } else {
+                    $batchList[] = $tok;
+                }
+            }
+            if (empty($batchList) && empty($errors)) {
+                $errors[] = 'Batch IMEI list cannot be empty.';
             }
         } else {
-            $imei2 = null;
+            // Validate IMEI 1
+            if ($imei1 === '') {
+                $errors[] = 'IMEI 1 is strictly mandatory.';
+            } elseif (!Security::validateImei($imei1, true)) {
+                $errors[] = 'IMEI 1 must be exactly 15 numeric digits and pass Luhn check-digit verification.';
+            }
+
+            // Validate IMEI 2 (optional)
+            if ($imei2 !== '') {
+                if (!Security::validateImei($imei2, true)) {
+                    $errors[] = 'IMEI 2 must be exactly 15 numeric digits and pass Luhn check-digit verification.';
+                } elseif ($imei1 === $imei2) {
+                    $errors[] = 'IMEI 2 cannot be identical to IMEI 1.';
+                }
+            } else {
+                $imei2 = null;
+            }
         }
 
         // Validate purchase date
@@ -248,10 +296,11 @@ class PhoneController
         }
 
         // Validate financial cost
+        $purchaseCost = '0.00';
         if (!is_numeric($purchaseCostRaw) || (float)$purchaseCostRaw < 0) {
             $errors[] = 'Purchase cost must be a non-negative decimal amount.';
         } else {
-            $purchaseCost = Financial::format((string)(float)$purchaseCostRaw);
+            $purchaseCost = Financial::toDecimal((float)$purchaseCostRaw);
         }
 
         // Validate expected sale price
@@ -260,33 +309,51 @@ class PhoneController
             if (!is_numeric($expectedSalePrice) || (float)$expectedSalePrice < 0) {
                 $errors[] = 'Expected sale price cannot be negative.';
             } else {
-                $formattedExpectedSale = Financial::format((string)(float)$expectedSalePrice);
+                $formattedExpectedSale = Financial::toDecimal((float)$expectedSalePrice);
             }
         }
 
         // Cross-field IMEI uniqueness checks
         if (empty($errors)) {
-            $deviceConflict = $this->checkImeiConflicts($imei1, $imei2);
-            if ($deviceConflict !== null) {
-                $errors[] = $deviceConflict;
+            if (!empty($batchList)) {
+                foreach ($batchList as $bImei) {
+                    $deviceConflict = $this->checkImeiConflicts($bImei, null);
+                    if ($deviceConflict !== null) {
+                        $errors[] = $deviceConflict;
+                        break;
+                    }
+                }
+            } else {
+                $deviceConflict = $this->checkImeiConflicts($imei1, $imei2);
+                if ($deviceConflict !== null) {
+                    $errors[] = $deviceConflict;
+                }
             }
         }
 
         if (!empty($errors)) {
             View::flash('danger', implode(' ', $errors));
             $products = Database::fetchAll("
-                SELECT id, brand, model_name, default_sale_price 
+                SELECT id, brand, model_name, variant_name, default_sale_price 
                 FROM products 
                 WHERE item_type = 'SERIALIZED_PHONE' AND is_active = 1 
                 ORDER BY brand ASC, model_name ASC
             ");
+            $vendors = Database::fetchAll("
+                SELECT id, display_name, business_name, phone, is_supplier
+                FROM parties
+                WHERE is_active = 1
+                ORDER BY is_supplier DESC, display_name ASC
+            ");
             View::render('phones/create_new', [
                 'pageTitle'   => 'New Mobile Intake',
                 'products'    => $products,
+                'vendors'     => $vendors,
                 'formData'    => [
                     'product_id'          => $productId,
                     'imei_1'              => $imei1,
                     'imei_2'              => $imei2,
+                    'batch_imeis'         => $batchImeisRaw,
                     'serial_number'       => $serialNumber,
                     'ram'                 => $ram,
                     'storage'             => $storage,
@@ -294,6 +361,10 @@ class PhoneController
                     'purchase_date'       => $purchaseDate,
                     'purchase_cost'       => $purchaseCostRaw,
                     'expected_sale_price' => $expectedSalePrice,
+                    'vendor_id'           => $vendorId > 0 ? $vendorId : '',
+                    'payment_option'      => $paymentOption,
+                    'payment_mode'        => $paymentMode,
+                    'transaction_ref'     => $transactionRef,
                 ],
                 'canViewCost' => Authorization::hasPermission('view_purchase_costs'),
             ], 'main');
@@ -301,97 +372,203 @@ class PhoneController
         }
 
         $operatorId = Auth::id() ?? 1;
+        $imeisToInsert = !empty($batchList)
+            ? array_map(fn($im) => ['imei_1' => $im, 'imei_2' => null, 'serial_number' => null], $batchList)
+            : [['imei_1' => $imei1, 'imei_2' => $imei2, 'serial_number' => $serialNumber !== '' ? $serialNumber : null]];
 
         // Perform atomic intake transaction
         try {
-            $phoneId = Database::transaction(function() use (
-                $product, $productId, $imei1, $imei2, $serialNumber,
+            $firstPhoneId = Database::transaction(function() use (
+                $product, $productId, $imeisToInsert,
                 $ram, $storage, $color, $purchaseDate, $purchaseCost,
-                $formattedExpectedSale, $operatorId
+                $formattedExpectedSale, $vendor, $vendorId,
+                $paymentOption, $paymentMode, $transactionRef, $operatorId
             ) {
-                // 1. Insert physical device record
-                Database::execute("
-                    INSERT INTO devices (imei_1, imei_2, serial_number, brand, model_name, created_at, updated_at)
-                    VALUES (:i1, :i2, :sn, :brand, :model, NOW(), NOW())
-                ", [
-                    ':i1'    => $imei1,
-                    ':i2'    => $imei2,
-                    ':sn'    => $serialNumber !== '' ? $serialNumber : null,
-                    ':brand' => $product['brand'],
-                    ':model' => $product['model_name'],
-                ]);
+                $purchaseItemId = null;
+                $newPurchaseId = null;
+                $unitCount = count($imeisToInsert);
 
-                $deviceId = (int)Database::lastInsertId();
-                if ($deviceId === 0) {
-                    $deviceId = (int)Database::fetchColumn("SELECT id FROM devices WHERE imei_1 = :i1", [':i1' => $imei1]);
+                if ($vendor) {
+                    Party::touchRole($vendorId, 'supplier');
+                    $totalAmount = Financial::multiply((string)$unitCount, $purchaseCost);
+                    $paidAmount = ($paymentOption === 'PAID_NOW') ? $totalAmount : '0.00';
+                    $dueAmount = Financial::subtract($totalAmount, $paidAmount);
+                    $paymentStatus = (bccomp($totalAmount, '0.00', 2) === 0 || bccomp($paidAmount, $totalAmount, 2) >= 0) ? 'PAID' : 'UNPAID';
+                    $purchaseNumber = 'PUR-' . date('Ymd', strtotime($purchaseDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+
+                    Database::execute("
+                        INSERT INTO purchases (
+                            purchase_number, vendor_id, purchase_date, vendor_invoice_no,
+                            total_amount, paid_amount, due_amount, payment_status,
+                            notes, created_by, created_at, updated_at
+                        ) VALUES (
+                            :pnum, :vid, :pdate, NULL,
+                            :tot, :paid, :due, :pstatus,
+                            :notes, :cby, NOW(), NOW()
+                        )
+                    ", [
+                        ':pnum'    => $purchaseNumber,
+                        ':vid'     => $vendorId,
+                        ':pdate'   => $purchaseDate,
+                        ':tot'     => $totalAmount,
+                        ':paid'    => $paidAmount,
+                        ':due'     => $dueAmount,
+                        ':pstatus' => $paymentStatus,
+                        ':notes'   => "New mobile intake ({$unitCount}x {$product['brand']} {$product['model_name']})",
+                        ':cby'     => $operatorId,
+                    ]);
+
+                    $newPurchaseId = (int)Database::lastInsertId();
+                    if ($newPurchaseId === 0) {
+                        $newPurchaseId = (int)Database::fetchColumn("SELECT id FROM purchases WHERE purchase_number = :pnum", [':pnum' => $purchaseNumber]);
+                    }
+
+                    Database::execute("
+                        INSERT INTO purchase_items (
+                            purchase_id, product_id, item_type, quantity,
+                            unit_cost, subtotal_cost, created_at
+                        ) VALUES (
+                            :pid, :prod_id, 'SERIALIZED_PHONE', :qty,
+                            :ucost, :scost, NOW()
+                        )
+                    ", [
+                        ':pid'     => $newPurchaseId,
+                        ':prod_id' => $productId,
+                        ':qty'     => $unitCount,
+                        ':ucost'   => $purchaseCost,
+                        ':scost'   => $totalAmount,
+                    ]);
+
+                    $purchaseItemId = (int)Database::lastInsertId();
+                    if ($purchaseItemId === 0) {
+                        $purchaseItemId = (int)Database::fetchColumn("SELECT MAX(id) FROM purchase_items WHERE purchase_id = :pid", [':pid' => $newPurchaseId]);
+                    }
+
+                    if ((float)$paidAmount > 0) {
+                        $paymentNumber = 'PAY-' . date('Ymd', strtotime($purchaseDate)) . '-' . strtoupper(bin2hex(random_bytes(3)));
+                        Database::execute("
+                            INSERT INTO payments (
+                                payment_number, transaction_type, reference_table,
+                                reference_id, vendor_id, payment_date, amount,
+                                payment_mode, transaction_ref, notes, received_by, created_at
+                            ) VALUES (
+                                :pnum, 'PURCHASE_PAYMENT', 'purchases',
+                                :ref_id, :vid, :pdate, :amt,
+                                :pmode, :txref, :notes, :rcv_by, NOW()
+                            )
+                        ", [
+                            ':pnum'   => $paymentNumber,
+                            ':ref_id' => $newPurchaseId,
+                            ':vid'    => $vendorId,
+                            ':pdate'  => $purchaseDate,
+                            ':amt'    => $paidAmount,
+                            ':pmode'  => $paymentMode,
+                            ':txref'  => $transactionRef !== '' ? $transactionRef : null,
+                            ':notes'  => "New phone intake payment [{$purchaseNumber}]",
+                            ':rcv_by' => $operatorId,
+                        ]);
+                    }
                 }
 
-                // 2. Insert commercial phone episode
-                Database::execute("
-                    INSERT INTO phones (
-                        device_id, product_id, phone_type, ram, storage, color,
-                        device_condition, status, acquisition_source,
-                        purchase_date, purchase_cost, repair_cost, other_cost,
-                        total_cost_basis, expected_sale_price, created_by,
-                        created_at, updated_at
-                    ) VALUES (
-                        :dev_id, :prod_id, 'NEW', :ram, :storage, :color,
-                        'Brand New / Sealed Box', 'IN_STOCK', 'VENDOR_PURCHASE',
-                        :pdate, :pcost, 0.00, 0.00,
-                        :tcost, :expected_sale, :cby,
-                        NOW(), NOW()
-                    )
-                ", [
-                    ':dev_id'        => $deviceId,
-                    ':prod_id'       => $productId,
-                    ':ram'           => $ram !== '' ? $ram : null,
-                    ':storage'       => $storage !== '' ? $storage : null,
-                    ':color'         => $color !== '' ? $color : null,
-                    ':pdate'         => $purchaseDate,
-                    ':pcost'         => $purchaseCost,
-                    ':tcost'         => $purchaseCost,
-                    ':expected_sale' => $formattedExpectedSale,
-                    ':cby'           => $operatorId,
-                ]);
+                $firstId = 0;
+                foreach ($imeisToInsert as $unit) {
+                    // 1. Insert physical device record
+                    Database::execute("
+                        INSERT INTO devices (imei_1, imei_2, serial_number, brand, model_name, created_at, updated_at)
+                        VALUES (:i1, :i2, :sn, :brand, :model, NOW(), NOW())
+                    ", [
+                        ':i1'    => $unit['imei_1'],
+                        ':i2'    => $unit['imei_2'],
+                        ':sn'    => $unit['serial_number'],
+                        ':brand' => $product['brand'],
+                        ':model' => $product['model_name'],
+                    ]);
 
-                $newPhoneId = (int)Database::lastInsertId();
-                if ($newPhoneId === 0) {
-                    $newPhoneId = (int)Database::fetchColumn("SELECT MAX(id) FROM phones WHERE device_id = :did", [':did' => $deviceId]);
+                    $deviceId = (int)Database::lastInsertId();
+                    if ($deviceId === 0) {
+                        $deviceId = (int)Database::fetchColumn("SELECT id FROM devices WHERE imei_1 = :i1", [':i1' => $unit['imei_1']]);
+                    }
+
+                    // 2. Insert commercial phone episode
+                    Database::execute("
+                        INSERT INTO phones (
+                            device_id, product_id, phone_type, ram, storage, color,
+                            device_condition, status, acquisition_source, vendor_id, seller_party_id,
+                            purchase_item_id, purchase_date, purchase_cost, repair_cost, other_cost,
+                            total_cost_basis, expected_sale_price, created_by,
+                            created_at, updated_at
+                        ) VALUES (
+                            :dev_id, :prod_id, 'NEW', :ram, :storage, :color,
+                            'Brand New / Sealed Box', 'IN_STOCK', 'VENDOR_PURCHASE', :vid, :spid,
+                            :pi_id, :pdate, :pcost, 0.00, 0.00,
+                            :tcost, :expected_sale, :cby,
+                            NOW(), NOW()
+                        )
+                    ", [
+                        ':dev_id'        => $deviceId,
+                        ':prod_id'       => $productId,
+                        ':ram'           => $ram !== '' ? $ram : null,
+                        ':storage'       => $storage !== '' ? $storage : null,
+                        ':color'         => $color !== '' ? $color : null,
+                        ':vid'           => $vendor ? $vendorId : null,
+                        ':spid'          => $vendor ? $vendorId : null,
+                        ':pi_id'         => $purchaseItemId,
+                        ':pdate'         => $purchaseDate,
+                        ':pcost'         => $purchaseCost,
+                        ':tcost'         => $purchaseCost,
+                        ':expected_sale' => $formattedExpectedSale,
+                        ':cby'           => $operatorId,
+                    ]);
+
+                    $newPhoneId = (int)Database::lastInsertId();
+                    if ($newPhoneId === 0) {
+                        $newPhoneId = (int)Database::fetchColumn("SELECT MAX(id) FROM phones WHERE device_id = :did", [':did' => $deviceId]);
+                    }
+                    if ($firstId === 0) {
+                        $firstId = $newPhoneId;
+                    }
+
+                    // 3. Link active phone episode to device
+                    Database::execute("
+                        UPDATE devices 
+                        SET active_phone_id = :pid, updated_at = NOW() 
+                        WHERE id = :did
+                    ", [
+                        ':pid' => $newPhoneId,
+                        ':did' => $deviceId,
+                    ]);
+
+                    // 4. Audit Log
+                    AuditLogger::log(
+                        'NEW_PHONE_INTAKE',
+                        'phones',
+                        $newPhoneId,
+                        null,
+                        [
+                            'device_id'   => $deviceId,
+                            'product_id'  => $productId,
+                            'brand'       => $product['brand'],
+                            'model_name'  => $product['model_name'],
+                            'imei_1'      => $unit['imei_1'],
+                            'imei_2'      => $unit['imei_2'],
+                            'vendor_id'   => $vendor ? $vendorId : null,
+                            'purchase_id' => $newPurchaseId,
+                        ],
+                        "Intake new mobile: {$product['brand']} {$product['model_name']} (IMEI: {$unit['imei_1']})"
+                    );
                 }
 
-                // 3. Link active phone episode to device
-                Database::execute("
-                    UPDATE devices 
-                    SET active_phone_id = :pid, updated_at = NOW() 
-                    WHERE id = :did
-                ", [
-                    ':pid' => $newPhoneId,
-                    ':did' => $deviceId,
-                ]);
-
-                // 4. Audit Log
-                AuditLogger::log(
-                    'NEW_PHONE_INTAKE',
-                    'phones',
-                    $newPhoneId,
-                    null,
-                    [
-                        'device_id'   => $deviceId,
-                        'product_id'  => $productId,
-                        'brand'       => $product['brand'],
-                        'model_name'  => $product['model_name'],
-                        'imei_1'      => $imei1,
-                        'imei_2'      => $imei2,
-                        'phone_type'  => 'NEW',
-                    ],
-                    "Intake new mobile: {$product['brand']} {$product['model_name']} (IMEI: {$imei1})"
-                );
-
-                return $newPhoneId;
+                return $firstId;
             });
 
-            View::flash('success', "New mobile phone [{$product['brand']} {$product['model_name']}] successfully received into stock (Episode #{$phoneId}).");
-            Security::safeRedirect("/phones/{$phoneId}");
+            $cnt = count($imeisToInsert);
+            if ($cnt > 1) {
+                View::flash('success', "{$cnt} new [{$product['brand']} {$product['model_name']}] units received into stock.");
+                Security::safeRedirect('/phones/new');
+            } else {
+                View::flash('success', "New mobile phone [{$product['brand']} {$product['model_name']}] successfully received into stock (Episode #{$firstPhoneId}).");
+                Security::safeRedirect("/phones/{$firstPhoneId}");
+            }
         } catch (\Throwable $e) {
             View::flash('danger', 'System error while recording mobile intake: ' . $e->getMessage());
             Security::safeRedirect('/phones/create-new');

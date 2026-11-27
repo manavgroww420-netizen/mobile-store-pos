@@ -40,6 +40,13 @@ use AMH\Security;
                     </div>
                 </div>
                 <div class="card-body">
+                    <!-- Quick IMEI Lookup Bar -->
+                    <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 10px 12px; margin-bottom: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                        <input type="text" id="repair-imei-lookup" class="form-control form-control-sm" placeholder="Optional: Scan or enter 15-digit IMEI to auto-fill device & customer..." style="flex: 1; min-width: 220px; font-family: var(--font-mono);">
+                        <button type="button" id="btn-repair-imei-lookup" class="btn btn-outline btn-sm" style="background: #fff; white-space: nowrap;">Lookup by IMEI</button>
+                        <span id="repair-imei-status" style="font-size: 0.78rem; font-weight: 600;"></span>
+                    </div>
+
                     <div class="grid grid-cols-2" style="gap: 16px; margin-bottom: 16px;">
                         <div class="form-group">
                             <label for="customer_name" class="form-label" style="font-weight: 600;">Customer Full Name <span style="color: #dc2626;">*</span></label>
@@ -117,17 +124,21 @@ use AMH\Security;
                         ><?= Security::e($formData['repair_description'] ?? '') ?></textarea>
                     </div>
 
-                    <div class="form-group">
-                        <label for="notes" class="form-label" style="font-weight: 600;">Internal Technician / Shop Notes (Optional)</label>
-                        <input 
-                            type="text" 
-                            id="notes" 
-                            name="notes" 
-                            class="form-control" 
-                            placeholder="e.g. Customer provided back cover; old broken screen returned to customer."
-                            value="<?= Security::e($formData['notes'] ?? '') ?>"
-                        >
-                    </div>
+                    <details style="margin-top: 8px;">
+                        <summary style="cursor: pointer; font-weight: 600; font-size: 0.85rem; color: var(--text-muted);">
+                            + Internal Technician / Shop Notes (Optional)
+                        </summary>
+                        <div class="form-group" style="margin-top: 10px;">
+                            <input 
+                                type="text" 
+                                id="notes" 
+                                name="notes" 
+                                class="form-control" 
+                                placeholder="e.g. Customer provided back cover; old broken screen returned to customer."
+                                value="<?= Security::e($formData['notes'] ?? '') ?>"
+                            >
+                        </div>
+                    </details>
                 </div>
             </div>
 
@@ -525,7 +536,19 @@ use AMH\Security;
         row.className = 'warranty-row';
         row.style.cssText = 'display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr 36px; gap: 8px; align-items: center; background: #f8fafc; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px;';
 
-        const partOptions = warrantyParts.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+        const enteredParts = [];
+        document.querySelectorAll('#parts-tbody input[name*="[part_description]"], #parts-tbody input[name*="[custom_part_name]"]').forEach(inp => {
+            const v = (inp.value || '').trim();
+            if (v && !enteredParts.includes(v)) enteredParts.push(v);
+        });
+        document.querySelectorAll('#parts-tbody select[name*="[product_id]"]').forEach(sel => {
+            if (sel.value && sel.selectedIndex >= 0) {
+                const txt = sel.options[sel.selectedIndex].text.trim();
+                if (txt && !enteredParts.includes(txt)) enteredParts.push(txt);
+            }
+        });
+        const mergedParts = [...enteredParts, ...warrantyParts.filter(p => !enteredParts.includes(p))];
+        const partOptions = mergedParts.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
         const durOptions = warrantyDurations.map((d, di) => `<option value="${di}" data-label="${escapeHtml(d.label)}" data-days="${parseInt(d.days, 10) || 0}">${escapeHtml(d.label)}</option>`).join('');
 
         row.innerHTML = `
@@ -552,5 +575,39 @@ use AMH\Security;
     const btnAddWarranty = document.getElementById('btn-add-warranty');
     if (btnAddWarranty) {
         btnAddWarranty.addEventListener('click', addWarrantyRow);
+    }
+
+    const btnImeiLookup = document.getElementById('btn-repair-imei-lookup');
+    const inpImeiLookup = document.getElementById('repair-imei-lookup');
+    const imeiLookupStatus = document.getElementById('repair-imei-status');
+    if (btnImeiLookup && inpImeiLookup) {
+        btnImeiLookup.addEventListener('click', async function() {
+            const imei = inpImeiLookup.value.trim();
+            if (!imei) return;
+            imeiLookupStatus.textContent = 'Searching...';
+            imeiLookupStatus.style.color = '#64748b';
+            try {
+                const res = await fetch('/api/phones/by-imei?imei=' + encodeURIComponent(imei), { credentials: 'same-origin' });
+                const data = await res.json();
+                if (!data.ok || !data.found) {
+                    imeiLookupStatus.textContent = 'No phone found for IMEI.';
+                    imeiLookupStatus.style.color = '#dc2626';
+                    return;
+                }
+                const devInput = document.getElementById('device_model');
+                if (devInput && (data.brand || data.model_name)) {
+                    devInput.value = [data.brand, data.model_name].filter(Boolean).join(' ');
+                }
+                const cName = document.getElementById('customer_name');
+                const cPhone = document.getElementById('customer_phone');
+                if (cName && data.customer_name && !cName.value) cName.value = data.customer_name;
+                if (cPhone && data.customer_phone && !cPhone.value) cPhone.value = data.customer_phone;
+                imeiLookupStatus.textContent = 'Loaded: ' + [data.brand, data.model_name].filter(Boolean).join(' ');
+                imeiLookupStatus.style.color = '#059669';
+            } catch (_) {
+                imeiLookupStatus.textContent = 'Lookup failed.';
+                imeiLookupStatus.style.color = '#dc2626';
+            }
+        });
     }
 </script>

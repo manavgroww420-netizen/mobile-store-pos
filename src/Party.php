@@ -247,7 +247,7 @@ class Party
         ", [':id' => $id]) ?? '0');
 
         $receivable = Financial::add($saleDue, $repairDue);
-        $payable    = Financial::normalize($purchaseDue);
+        $payable    = Financial::add($purchaseDue, '0.00');
         $net        = Financial::sub($receivable, $payable);
 
         return [

@@ -24,6 +24,23 @@ use AMH\Security;
         <form method="POST" action="/purchases/bulk-create" data-prevent-double-submit autocomplete="off">
             <?= Security::csrfField() ?>
 
+            <!-- Shared Batch Header (Syncs Date & Vendor across rows) -->
+            <div style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; padding: 12px 14px; margin-bottom: 14px; display: flex; gap: 14px; align-items: end; flex-wrap: wrap;">
+                <div style="flex: 1; min-width: 240px;">
+                    <label style="display: block; font-size: 0.8rem; font-weight: 600; margin-bottom: 4px;">Shared Vendor (Applies to all rows)</label>
+                    <select id="bulk-shared-vendor" class="form-control form-control-sm" onchange="syncBulkVendor(this.value)">
+                        <option value="">-- Optional: Select Shared Vendor --</option>
+                        <?php foreach ($vendors as $v): ?>
+                            <option value="<?= (int)$v['id'] ?>"><?= Security::e($v['vendor_name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div style="width: 180px;">
+                    <label style="display: block; font-size: 0.8rem; font-weight: 600; margin-bottom: 4px;">Shared Date</label>
+                    <input type="date" id="bulk-shared-date" value="<?= e($todayDate) ?>" class="form-control form-control-sm" onchange="syncBulkDate(this.value)">
+                </div>
+            </div>
+
             <div class="table-responsive" style="margin-bottom: 16px;">
                 <table class="data-table">
                     <thead>
@@ -109,5 +126,22 @@ document.addEventListener('DOMContentLoaded', function() {
             e.target.closest('.pur-row').remove();
         }
     });
+    if (window.AMH && typeof window.AMH.initPartyPicker === 'function') {
+        window.AMH.initPartyPicker({ select: '#bulk-shared-vendor', role: 'supplier', placeholder: 'Search shared vendor...' });
+    }
 });
+
+function syncBulkVendor(val) {
+    if (!val) return;
+    document.querySelectorAll('#bulk-pur-tbody select[name*="[vendor_id]"]').forEach(sel => {
+        sel.value = val;
+    });
+}
+
+function syncBulkDate(val) {
+    if (!val) return;
+    document.querySelectorAll('#bulk-pur-tbody input[name*="[purchase_date]"]').forEach(inp => {
+        inp.value = val;
+    });
+}
 </script>

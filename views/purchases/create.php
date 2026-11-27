@@ -34,7 +34,7 @@ use AMH\Security;
                     <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.875rem;">
                         Supplier / Vendor <span style="color: var(--danger);">*</span>
                     </label>
-                    <select name="vendor_id" class="form-control" required style="width: 100%;">
+                    <select name="vendor_id" id="vendor_id" class="form-control" required style="width: 100%;">
                         <option value="">-- Select Active Vendor --</option>
                         <?php foreach ($vendors as $v): ?>
                             <option value="<?= (int)$v['id'] ?>" <?= ((int)($formData['vendor_id'] ?? 0) === (int)$v['id']) ? 'selected' : '' ?>>
@@ -120,9 +120,14 @@ use AMH\Security;
         <div class="card-body">
             <div class="grid grid-cols-3" style="gap: 16px; margin-bottom: 16px;">
                 <div>
-                    <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.875rem;">
-                        Initial Payment Amount (₹) <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: normal;">(Leave 0 for full credit)</span>
-                    </label>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <label style="font-weight: 600; font-size: 0.875rem; margin: 0;">
+                            Initial Payment Amount (₹)
+                        </label>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="fillPurchasePaidInFull()" style="padding: 1px 8px; font-size: 0.72rem;">
+                            Paid in Full
+                        </button>
+                    </div>
                     <input type="number" step="0.01" min="0" name="initial_payment" id="initial_payment" class="form-control" 
                            value="<?= Security::e($formData['initial_payment'] ?? '0.00') ?>" 
                            placeholder="0.00" style="width: 100%; font-weight: 700; font-family: var(--font-mono);"
@@ -421,6 +426,25 @@ function validateLineImei(input) {
         input.style.borderColor = '#dc2626';
     }
 }
+
+function fillPurchasePaidInFull() {
+    let grandTotal = 0;
+    document.querySelectorAll('.line-subtotal').forEach(el => {
+        const val = parseFloat(el.getAttribute('data-subtotal') || 0);
+        if (!isNaN(val)) grandTotal += val;
+    });
+    const payInput = document.getElementById('initial_payment');
+    if (payInput) {
+        payInput.value = grandTotal.toFixed(2);
+        updatePaymentMath();
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    if (window.AMH && typeof window.AMH.initPartyPicker === 'function') {
+        window.AMH.initPartyPicker({ select: '#vendor_id', role: 'supplier', placeholder: 'Search supplier / vendor...' });
+    }
+});
 
 function escapeHtml(str) {
     if (!str) return '';

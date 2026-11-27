@@ -788,6 +788,9 @@ document.addEventListener('DOMContentLoaded', function() {
             AMHScanner.openCameraModal(handleScannedCode);
         });
     }
+    if (window.AMH && typeof window.AMH.initPartyPicker === 'function') {
+        window.AMH.initPartyPicker({ select: '#party_id_select', placeholder: 'Search customer or dealer...' });
+    }
 });
 
 function toggleSalePartyType(type) {

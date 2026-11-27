@@ -30,21 +30,24 @@ use AMH\Security;
 
             <!-- Catalog Model Selection -->
             <div style="margin-bottom: 20px;">
-                <label style="display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.875rem;">
-                    Mobile Brand &amp; Model (Catalog) <span style="color: var(--danger);">*</span>
-                </label>
-                <select name="product_id" id="product_id" class="form-control" required style="width: 100%;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <label style="font-weight: 600; font-size: 0.875rem; margin: 0;">
+                        Mobile Brand &amp; Model (Catalog) <span style="color: var(--danger);">*</span>
+                    </label>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="AMH.openQuickProductModal({select: '#product_id', itemType: 'SERIALIZED_PHONE'})" style="padding: 2px 10px; font-size: 0.78rem;">
+                        + Quick Model
+                    </button>
+                </div>
+                <select name="product_id" id="product_id" class="form-control" required style="width: 100%;" onchange="autoFillUsedPrice(this)">
                     <option value="">-- Select Phone Model from Catalog --</option>
                     <?php foreach ($products as $prod): ?>
                         <option value="<?= (int)$prod['id'] ?>" 
+                                data-sale-price="<?= Security::e((string)($prod['default_sale_price'] ?? '')) ?>"
                                 <?= (isset($formData['product_id']) && (int)$formData['product_id'] === (int)$prod['id']) ? 'selected' : '' ?>>
                             <?= Security::e($prod['brand']) ?> <?= Security::e($prod['model_name']) ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
-                <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
-                    Model not cataloged? <a href="/products/create" target="_blank" style="color: var(--primary); font-weight: 600;">Add phone model to catalog &rarr;</a>
-                </div>
             </div>
 
             <!-- Seller Source Toggle & Identification Section -->
@@ -522,6 +525,13 @@ function syncUsedPaidAmount() {
     }
 }
 
+function autoFillUsedPrice(sel) {
+    const opt = sel.options[sel.selectedIndex];
+    const p = opt ? (opt.getAttribute('data-sale-price') || opt.getAttribute('data-default-price')) : '';
+    const target = document.querySelector('input[name="expected_sale_price"]');
+    if (p && target && !target.value) target.value = p;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const im1 = document.getElementById('imei_1');
     const im2 = document.getElementById('imei_2');
@@ -533,6 +543,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     onBoughtFromChange();
     onPaymentOptionChange();
+    if (window.AMH && typeof window.AMH.initPartyPicker === 'function') {
+        window.AMH.initPartyPicker({ select: '#seller_party_id', placeholder: 'Search saved customer or vendor...' });
+    }
 });
 
 function previewKyc(input, imgId) {
